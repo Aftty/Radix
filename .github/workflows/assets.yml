@@ -1,0 +1,37 @@
+name: Verify and upload Radix v1.0.0
+on:
+  push:
+    branches: [builds/v1.0.0]
+permissions:
+  contents: write
+jobs:
+  upload:
+    if: github.repository == 'Aftty/Radix'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Attach files to the matching draft
+        working-directory: artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/releases/499040291"
+          state="$RUNNER_TEMP/radix-draft.json"
+          gh api "$endpoint" > "$state"
+          jq -e '.draft and (.prerelease | not) and .name == "Radix v1.0.0" and .target_commitish == "f180e838a63a64bf2dc2811f3be3b6d83e0c05b0"' "$state"
+          sha256sum -c SHA256SUMS
+          files=(Radix-v1.0.0-Android.zip Radix-v1.0.0-source.tar.xz SHA256SUMS)
+          for file in "${files[@]}"; do
+            if ! jq -e --arg name "$file" '.assets[] | select(.name == $name)' "$state" >/dev/null; then
+              gh api --method POST -H 'Content-Type: application/octet-stream' --input "$file" "https://uploads.github.com/$endpoint/assets?name=$file" --jq '.name'
+            fi
+          done
+          gh api "$endpoint" > "$state"
+          jq -e '.draft and (.assets | length) == 3' "$state"
+          for file in "${files[@]}"; do
+            jq -e --arg name "$file" --arg hash "sha256:$(sha256sum "$file" | cut -d ' ' -f1)" '.assets[] | select(.name == $name and .state == "uploaded" and .digest == $hash) | .name' "$state"
+          done
