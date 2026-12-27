@@ -1,0 +1,76 @@
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -868,11 +868,19 @@
+        */
+       uint64_t img_id;
+       uint32_t view_offset;
+-      bool load;
++      uint8_t load; /* bit 0 = LOAD, optional A840 view/clear bits above it */
+       bool store;
+       bool load_stencil;
+       bool store_stencil;
+    };
++
++   /* History is shared across command buffers. Two passes on the same
++    * image can have very different traffic when only one clears it, uses
++    * UBWC or covers the full target. Use only inputs already available at
++    * get_tile_size_divisor(), before any draws have been recorded.
++    */
++   const bool split = cmd->device->physical_device->a840_pass_key &&
++                      !cmd->state.per_layer_render_area;
+ 
+    auto get_hash = [&](uint32_t *data, size_t size) {
+       uint32_t *ptr = data;
+@@ -895,11 +903,25 @@
+             .store_stencil = pass->attachments[i].store_stencil,
+          };
+ 
++         if (split) {
++            const auto &att = pass->attachments[i];
++            props.load |= (att.clear_mask & (VK_IMAGE_ASPECT_COLOR_BIT |
++                                             VK_IMAGE_ASPECT_DEPTH_BIT |
++                                             VK_IMAGE_ASPECT_STENCIL_BIT)) << 1;
++            props.load |= cmd->state.attachments[i]->view.ubwc_enabled ? 0x10 : 0;
++            props.load |= att.will_be_resolved ? 0x20 : 0;
++         }
++
+          memcpy(ptr, &props, sizeof(packed_att_properties));
+          ptr += sizeof(packed_att_properties) / sizeof(uint32_t);
+       }
+       assert(ptr == data + size);
+ 
++      if (split) {
++         const auto &extent = cmd->state.render_areas[0].extent;
++         const uint64_t seed = (uint64_t(extent.width) << 32) | extent.height;
++         return XXH3_64bits_withSeed(data, size * sizeof(uint32_t), seed);
++      }
+       return XXH3_64bits(data, size * sizeof(uint32_t));
+    };
+ 
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1826,6 +1826,10 @@
+       if (!is_kgsl(instance))
+          device->dev_info.quirks.QCTDD11454083_indexed_draw_degenerate_prims = false;
+ 
++      device->a840_pass_key =
++         strcmp(fd_name, "Adreno (TM) 840") == 0 &&
++         debug_get_bool_option("TU_A840_PASS_KEY", false);
++
+       device->usable_gmem_size_gmem =
+          fd6_calc_gmem_cache_offsets(&info, device->gmem_size,
+                                      &device->config_gmem,
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -118,6 +118,8 @@
+    struct fd6_gmem_config config_gmem, config_sysmem;
+ 
+    uint64_t uche_trap_base;
++
++   bool a840_pass_key;
+ 
+    /* Amount of usable descriptor sets, this excludes any reserved set */
+    uint32_t usable_sets;

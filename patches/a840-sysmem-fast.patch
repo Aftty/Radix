@@ -1,0 +1,141 @@
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -5694,6 +5694,17 @@
+    }
+ 
+    uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(resolve_group, format);
++   /* LOAD is inside the GMEM-only conditional. Preserve buffer IDs for
++    * shared generic clears and the pending blit dependency even when the
++    * load packet itself will never run. Keep stores and resolves intact.
++    */
++   if (blit_event_type == BLIT_EVENT_LOAD &&
++       cmd->device->physical_device->a840_sysmem_fast) {
++      tu_flush_for_access<CHIP>(cmd->device, &cmd->state.cache,
++                                TU_ACCESS_BLIT_WRITE_GMEM, TU_ACCESS_NONE);
++      return;
++   }
++
+    event_blit_setup(cs, buffer_id, attachment, blit_event_type, clear_mask);
+ 
+    const struct fdl6_view *fdl_view = tu_image_view_fdl_view(iview, separate_stencil);
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -688,9 +688,16 @@
+ void
+ tu_emit_cache_flush_renderpass(struct tu_cmd_buffer *cmd_buffer)
+ {
+-   if (!cmd_buffer->state.renderpass_cache.flush_bits &&
+-       likely(!tu_env.debug))
+-      return;
++   if (!cmd_buffer->state.renderpass_cache.flush_bits) {
++      /* The SYSMEM bit alone cannot request a debug flush. Keep all
++       * other flags (including FLUSHALL and SYNCDRAW) on the old path.
++       */
++      const uint64_t debug = tu_env.debug.load(std::memory_order_acquire);
++      if (likely(!debug) ||
++          (debug == TU_DEBUG_SYSMEM &&
++           cmd_buffer->device->physical_device->a840_sysmem_fast))
++         return;
++   }
+ 
+    struct tu_cs *cs = &cmd_buffer->draw_cs;
+    struct tu_cache_state *cache = &cmd_buffer->state.renderpass_cache;
+@@ -3220,9 +3227,11 @@
+ {
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
+-   tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 6);
+-   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_INPUT_ATTACHMENTS_GMEM,
+-                         tu_emit_input_attachments<CHIP>(cmd, subpass, true));
++   const bool sysmem_only = cmd->device->physical_device->a840_sysmem_fast;
++   tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, sysmem_only ? 3 : 6);
++   if (!sysmem_only)
++      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_INPUT_ATTACHMENTS_GMEM,
++                            tu_emit_input_attachments<CHIP>(cmd, subpass, true));
+    tu_cs_emit_draw_state(cs, TU_DRAW_STATE_INPUT_ATTACHMENTS_SYSMEM,
+                          tu_emit_input_attachments<CHIP>(cmd, subpass, false));
+ }
+@@ -6063,14 +6072,21 @@
+    if (!(cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE)) {
+       struct tu_cs *cs = &cmd->draw_cs;
+ 
+-      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3 * (10 + util_bitcount(set_state_mask)));
++      /* Omit just the BINNING-only VS and GS groups. PRIM_MODE_GMEM
++       * also applies to direct rendering on A8XX.
++       */
++      const bool sysmem_only = cmd->device->physical_device->a840_sysmem_fast;
++      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE,
++                      3 * (10 + util_bitcount(set_state_mask) - (sysmem_only ? 2 : 0)));
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG, pipeline->program.config_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, pipeline->program.vs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, pipeline->program.vs_binning_state);
++      if (!sysmem_only)
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, pipeline->program.vs_binning_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, pipeline->program.hs_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, pipeline->program.ds_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, pipeline->program.gs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, pipeline->program.gs_binning_state);
++      if (!sysmem_only)
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, pipeline->program.gs_binning_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, pipeline->program.fs_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, pipeline->program.vpc_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PRIM_MODE_GMEM, pipeline->prim_order.state_gmem);
+@@ -9270,15 +9286,22 @@
+    if (dirty & TU_CMD_DIRTY_DRAW_STATE) {
+       tu_pipeline_update_rp_state(&cmd->state);
+ 
+-      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3 * (TU_DRAW_STATE_COUNT - 2));
++      /* Omit just the BINNING-only VS and GS groups. PRIM_MODE_GMEM
++       * also applies to direct rendering on A8XX.
++       */
++      const bool sysmem_only = cmd->device->physical_device->a840_sysmem_fast;
++      tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE,
++                      3 * (TU_DRAW_STATE_COUNT - 2 - (sysmem_only ? 2 : 0)));
+ 
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PROGRAM_CONFIG, program->config_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS, program->vs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, program->vs_binning_state);
++      if (!sysmem_only)
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VS_BINNING, program->vs_binning_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_HS, program->hs_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_DS, program->ds_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS, program->gs_state);
+-      tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, program->gs_binning_state);
++      if (!sysmem_only)
++         tu_cs_emit_draw_state(cs, TU_DRAW_STATE_GS_BINNING, program->gs_binning_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, program->fs_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, program->vpc_state);
+       tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PRIM_MODE_GMEM, cmd->state.prim_order_gmem);
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1868,6 +1868,14 @@
+       device->level1_dcache_size > 0 && !DETECT_ARCH_ARM;
+    device->preferred_uncached_as_cached_index = -1;
+ 
++   /* TU_DEBUG_FILE can add a temporary SYSMEM flag. Only the initial
++    * TU_DEBUG mask stays set across recording, suspend/resume and replay.
++    */
++   device->a840_sysmem_fast =
++      strcmp(fd_name, "Adreno (TM) 840") == 0 && TU_DEBUG_START(SYSMEM) &&
++      !instance->drirc.perf.allow_concurrent_binning &&
++      debug_get_bool_option("TU_A840_SYSMEM_FAST", false);
++
+    device->memory.type_count = 1;
+    device->memory.types[0] =
+       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -97,6 +97,9 @@
+ 
+    char fd_path[20];
+    int local_fd;
++   /* Only true when the startup debug mask permanently selects SYSMEM. */
++   bool a840_sysmem_fast;
++
+    bool has_local;
+    int64_t local_major;
+    int64_t local_minor;

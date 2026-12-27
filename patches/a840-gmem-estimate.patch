@@ -1,0 +1,134 @@
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index b62e6d38..0e410b3e 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1038,6 +1038,51 @@ struct tu_autotune::rp_history {
+    {
+    }
+ 
++   /* Parts of an A840 render pass the bandwidth estimate leaves out or counts
++    * too high.  Neither says which mode is faster.
++    */
++   enum a840_estimate_flag {
++      /* D32S8 keeps stencil in a buffer of its own, not part of cpp. */
++      A840_ESTIMATE_STENCIL = 1 << 0,
++      /* A sysmem clear of a UBWC attachment is taken to only write flags. */
++      A840_ESTIMATE_CLEAR = 1 << 1,
++   };
++
++   static void a840_adjust_estimate(uint32_t estimate,
++                                    const struct tu_cmd_state *cmd_state,
++                                    const struct tu_render_pass *pass,
++                                    uint32_t *gmem,
++                                    uint32_t *sysmem)
++   {
++      for (uint32_t i = 0; i < pass->attachment_count; i++) {
++         const struct tu_render_pass_attachment *att = &pass->attachments[i];
++         const bool d32s8 = att->format == VK_FORMAT_D32_SFLOAT_S8_UINT;
++
++         if ((estimate & A840_ESTIMATE_STENCIL) && d32s8) {
++            *gmem += att->load_stencil ? att->samples : 0;
++            *gmem += att->store_stencil ? att->samples : 0;
++         }
++
++         const struct tu_image_view *iview = cmd_state->attachments[i];
++         if (!(estimate & A840_ESTIMATE_CLEAR) || !att->clear_mask || !iview)
++            continue;
++
++         /* Start over: the pass config counted cpp for any clear. */
++         *sysmem -= att->cpp;
++         if (!d32s8) {
++            if (!tu_image_view_fdl_view(iview, false)->ubwc_enabled)
++               *sysmem += att->cpp;
++         } else {
++            if ((att->clear_mask & VK_IMAGE_ASPECT_DEPTH_BIT) &&
++                !tu_image_view_fdl_view(iview, false)->ubwc_enabled)
++               *sysmem += att->cpp;
++            /* Separate stencil has no UBWC. */
++            if (att->clear_mask & VK_IMAGE_ASPECT_STENCIL_BIT)
++               *sysmem += att->samples;
++         }
++      }
++   }
++
+    /** Bandwidth Estimation Algorithm **/
+    struct bandwidth_algo {
+     private:
+@@ -1053,8 +1098,16 @@ struct tu_autotune::rp_history {
+                                    const struct tu_cmd_state *cmd_state,
+                                    const struct tu_render_pass *pass,
+                                    const struct tu_framebuffer *framebuffer,
+-                                   const struct tu_render_pass_state *rp_state)
++                                   const struct tu_render_pass_state *rp_state,
++                                   uint32_t a840_estimate)
+       {
++         uint32_t gmem_bandwidth_per_pixel = pass->gmem_bandwidth_per_pixel;
++         uint32_t sysmem_bandwidth_per_pixel = pass->sysmem_bandwidth_per_pixel;
++         if (a840_estimate) {
++            a840_adjust_estimate(a840_estimate, cmd_state, pass, &gmem_bandwidth_per_pixel,
++                                 &sysmem_bandwidth_per_pixel);
++         }
++
+          uint32_t pass_pixel_count = 0;
+          if (cmd_state->per_layer_render_area) {
+             for (unsigned i = 0; i < cmd_state->pass->num_views; i++) {
+@@ -1067,8 +1120,8 @@ struct tu_autotune::rp_history {
+                extent.width * extent.height * MAX2(cmd_state->pass->num_views, cmd_state->framebuffer->layers);
+          }
+ 
+-         uint64_t sysmem_bandwidth = static_cast<uint64_t>(pass->sysmem_bandwidth_per_pixel) * pass_pixel_count;
+-         uint64_t gmem_bandwidth = static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * pass_pixel_count;
++         uint64_t sysmem_bandwidth = static_cast<uint64_t>(sysmem_bandwidth_per_pixel) * pass_pixel_count;
++         uint64_t gmem_bandwidth = static_cast<uint64_t>(gmem_bandwidth_per_pixel) * pass_pixel_count;
+ 
+          uint64_t total_draw_call_bandwidth = 0;
+          uint64_t mean_samples = mean_samples_passed.get();
+@@ -1103,7 +1156,7 @@ struct tu_autotune::rp_history {
+             history.hash, rp_state->drawcall_count, render_mode_str(mode), mean_samples,
+             static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
+             total_draw_call_bandwidth,
+-            extent.width, extent.height, pass->sysmem_bandwidth_per_pixel, pass->gmem_bandwidth_per_pixel,
++            extent.width, extent.height, sysmem_bandwidth_per_pixel, gmem_bandwidth_per_pixel,
+             sysmem_bandwidth, gmem_bandwidth);
+ 
+          return mode;
+@@ -1702,6 +1755,16 @@ tu_autotune::tu_autotune(struct tu_device *device, VkResult &result)
+ {
+    tu_bo_suballocator_init(&suballoc, device, 128 * 1024, TU_BO_ALLOC_INTERNAL_RESOURCE, "autotune_suballoc");
+ 
++   a840_estimate = 0;
++   if (strcmp(fd_dev_name(&device->physical_device->dev_id), "Adreno (TM) 840") == 0) {
++      static const struct debug_control parts[] = {
++         { "stencil", rp_history::A840_ESTIMATE_STENCIL },
++         { "clear", rp_history::A840_ESTIMATE_CLEAR },
++         { NULL, 0 }
++      };
++      a840_estimate = parse_debug_string(os_get_option("TU_A840_GMEM_ESTIMATE"), parts);
++   }
++
+    if (supports_preempt_latency_tracking()) {
+       const char *fail_reason = nullptr;
+ 
+@@ -1975,7 +2038,7 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+       return history.profiled.get_optimal_mode(history);
+ 
+    if (config.is_enabled(algorithm::BANDWIDTH))
+-      return history.bandwidth.get_optimal_mode(history, cmd_state, pass, framebuffer, rp_state);
++      return history.bandwidth.get_optimal_mode(history, cmd_state, pass, framebuffer, rp_state, a840_estimate);
+ 
+    return default_mode;
+ }
+diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
+index 15a19013..60f40ee3 100644
+--- a/src/freedreno/vulkan/tu_autotune.h
++++ b/src/freedreno/vulkan/tu_autotune.h
+@@ -38,6 +38,9 @@ struct tu_autotune {
+ 
+    uint32_t supported_mod_flags;
+ 
++   /* A840 only, for testing: which corrections the bandwidth estimate uses. */
++   uint32_t a840_estimate;
++
+    /* Allows for thread-safe access to the configurations. */
+    struct atomic_config_t {
+     private:

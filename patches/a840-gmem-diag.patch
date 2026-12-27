@@ -1,0 +1,156 @@
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 6d1f7a62..2f334793 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -5662,6 +5662,7 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
+     * BLIT_EVENT_CLEAR at the start of a renderpass, and be more efficient.
+     */
+    if (blit_event_type == BLIT_EVENT_STORE && clear_value &&
++       !(cmd->device->physical_device->a840_gmem_diag & TU_A840_DIAG_PLAIN_STORE) &&
+        attachment->clear_mask &&
+        use_generic_clear_for_image_clear(cmd, iview->image)) {
+       blit_event_type = BLIT_EVENT_STORE_AND_CLEAR;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 18e5f4f8..2cfc66ad 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -1682,6 +1682,8 @@ tu6_emit_bin_size_gmem(struct tu_cmd_buffer *cmd,
+                      : LRZ_FEEDBACK_NONE;
+    if (cmd->state.pass->has_fdm && (CHIP >= A8XX))
+       feedback_mask = LRZ_FEEDBACK_NONE;
++   if (phys_dev->a840_gmem_diag & TU_A840_DIAG_NO_FEEDBACK)
++      feedback_mask = LRZ_FEEDBACK_NONE;
+    tu6_emit_bin_size<CHIP>(
+       cs, buffers_location == BUFFERS_IN_GMEM ?
+       tiling->tile0.width * gmem_extent.width : 0,
+@@ -2441,6 +2443,10 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+                         ? A6XX_SP_CHICKEN_BITS_EOLM_ENABLE
+                         : 0);
+             break;
++         case REG_A8XX_RB_RESOLVE_CR_CNTL:
++            if (phys_dev->a840_gmem_diag & TU_A840_DIAG_SEQ_RESOLVE)
++               value = 0;
++            break;
+          case SP_CHICKEN_BITS_2(A7XX).reg:
+             if (phys_dev->info->props.has_independent_icache_miss &&
+                 dev->instance->drirc.perf.independent_icache_miss)
+@@ -3819,6 +3825,21 @@ tu7_emit_concurrent_binning_gmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    return true;
+ }
+ 
++/* Clean and invalidate every cache and wait, without changing which flushes
++ * the driver thinks are still needed.
++ */
++template <chip CHIP>
++static void
++tu_a840_flush_all(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
++{
++   struct tu_cache_state cache = cmd->state.cache;
++
++   cache.flush_bits = TU_CMD_FLAG_ALL_CLEAN | TU_CMD_FLAG_ALL_INVALIDATE |
++                      TU_CMD_FLAG_WAIT_MEM_WRITES |
++                      TU_CMD_FLAG_WAIT_FOR_IDLE | TU_CMD_FLAG_WAIT_FOR_ME;
++   tu6_emit_flushes<CHIP>(cmd, cs, &cache);
++}
++
+ template <chip CHIP>
+ static void
+ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+@@ -3834,6 +3855,9 @@ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+ 
+    cmd->device->autotune->init_renderpass(rp_ctx, false, tile_count);
+ 
++   if (phys_dev->a840_gmem_diag & TU_A840_DIAG_PASS_FLUSH)
++      tu_a840_flush_all<CHIP>(cmd, cs);
++
+    /* User flushes should always be executed on BR. */
+    tu_emit_cache_flush_ccu<CHIP>(cmd, cs, TU_CMD_CCU_GMEM);
+ 
+@@ -4076,6 +4100,8 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    tu_cs_emit_call(cs, &cmd->tile_store_cs);
+ 
+    tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
++   if (cmd->device->physical_device->a840_gmem_diag & TU_A840_DIAG_STORE_WAIT)
++      tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_BLIT_CACHE);
+    tu_cs_emit_wfi(cs);
+ 
+    tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END});
+@@ -4118,6 +4144,9 @@ tu6_tile_render_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+ 
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_BLIT_CACHE);
+ 
++   if (cmd->device->physical_device->a840_gmem_diag & TU_A840_DIAG_PASS_FLUSH)
++      tu_a840_flush_all<CHIP>(cmd, cs);
++
+    cmd->device->autotune->end_renderpass(cmd, cs, rp_ctx);
+ 
+    tu_cs_sanity_check(cs);
+@@ -7507,6 +7536,11 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
+ 
+    tu_emit_resolve_group<CHIP>(cmd, &cmd->draw_cs, &resolve_group);
+ 
++   if (cmd->device->physical_device->a840_gmem_diag & TU_A840_DIAG_CLEAR_WAIT) {
++      tu_emit_event_write<CHIP>(cmd, &cmd->draw_cs, FD_CCU_CLEAN_BLIT_CACHE);
++      tu_cs_emit_wfi(&cmd->draw_cs);
++   }
++
+    tu6_emit_zs<CHIP>(cmd, cmd->state.subpass, &cmd->draw_cs);
+    tu6_emit_mrt<CHIP>(cmd, cmd->state.subpass, &cmd->draw_cs);
+    tu6_emit_render_cntl<CHIP>(cmd, cmd->state.subpass, &cmd->draw_cs, false);
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 170d6fe1..c663a15a 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -2059,6 +2059,20 @@ tu_physical_device_init(struct tu_physical_device *device,
+          };
+    }
+ 
++   if (strcmp(fd_name, "Adreno (TM) 840") == 0) {
++      static const struct debug_control diag[] = {
++         { "plainstore", TU_A840_DIAG_PLAIN_STORE },
++         { "seqresolve", TU_A840_DIAG_SEQ_RESOLVE },
++         { "storewait", TU_A840_DIAG_STORE_WAIT },
++         { "clearwait", TU_A840_DIAG_CLEAR_WAIT },
++         { "passflush", TU_A840_DIAG_PASS_FLUSH },
++         { "nofeedback", TU_A840_DIAG_NO_FEEDBACK },
++         { NULL, 0 }
++      };
++      device->a840_gmem_diag =
++         parse_debug_string(os_get_option("TU_A840_GMEM_DIAG"), diag);
++   }
++
+    device->emulate_second_queue = -1;
+    if (instance->drirc.misc.emulate_second_queue) {
+       for (unsigned i = 0; i < device->num_queue_families; i++) {
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index adf3c4aa..bb061e54 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -82,6 +82,18 @@ struct tu_queue_family {
+ 
+ extern uint64_t os_page_size;
+ 
++/* TU_A840_GMEM_DIAG: each one replaces a step of GMEM rendering by a slower
++ * and simpler one, to find out which step a wrong picture depends on.
++ */
++enum tu_a840_gmem_diag {
++   TU_A840_DIAG_PLAIN_STORE = BITFIELD_BIT(0),
++   TU_A840_DIAG_SEQ_RESOLVE = BITFIELD_BIT(1),
++   TU_A840_DIAG_STORE_WAIT = BITFIELD_BIT(2),
++   TU_A840_DIAG_CLEAR_WAIT = BITFIELD_BIT(3),
++   TU_A840_DIAG_PASS_FLUSH = BITFIELD_BIT(4),
++   TU_A840_DIAG_NO_FEEDBACK = BITFIELD_BIT(5),
++};
++
+ struct tu_physical_device
+ {
+    struct vk_physical_device vk;
+@@ -126,6 +138,8 @@ struct tu_physical_device
+    bool has_set_iova;
+    bool has_raytracing;
+    bool has_vm_bind;
++   /* A840 only: enum tu_a840_gmem_diag */
++   uint32_t a840_gmem_diag;
+    /* Whether a sparse queue can be created. */
+    bool has_sparse;
+    /* Whether TU_SPARSE_VMA_MAP_ZERO can be used. */

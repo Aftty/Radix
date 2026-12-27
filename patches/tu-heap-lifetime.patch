@@ -1,0 +1,209 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3709,15 +3709,22 @@
+ }
+
+ static VkResult
+-tu_add_to_heap(struct tu_device *dev, struct tu_bo *bo)
+-{
++tu_add_to_heap(struct tu_device *dev, struct tu_device_memory *mem)
++{
++   /* Consume the BO reference on failure. Only a charged BO may be
++    * published to the caller or debited by _tu_destroy_memory().
++    */
++   struct tu_bo *bo = mem->bo;
+    struct tu_memory_heap *mem_heap = &dev->physical_device->heap;
+    if (!vk_memory_budget_try_add(dev->physical_device->memory_budget, 0,
+                                  bo->size, mem_heap->size)) {
+       tu_bo_finish(dev, bo);
++      mem->bo = NULL;
+       return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                        "Out of heap memory");
+    }
++   if (!mem->lazy)
++      mem->iova = bo->iova;
+    return VK_SUCCESS;
+ }
+
+@@ -3735,7 +3742,9 @@
+
+    if (mem_property & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) {
+       mem->lazy = true;
+-      mtx_init(&mem->lazy_mutex, mtx_plain);
++      mem->lazy_result = VK_NOT_READY;
++      if (mtx_init(&mem->lazy_mutex, mtx_plain) != thrd_success)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
+       enum tu_sparse_vma_flags sparse_flags =
+          (alloc_flags & TU_BO_ALLOC_REPLAYABLE) ?
+          TU_SPARSE_VMA_REPLAYABLE : TU_SPARSE_VMA_NONE;
+@@ -3744,6 +3753,8 @@
+                                   sparse_flags,
+                                   size, align,
+                                   client_address);
++      if (result != VK_SUCCESS)
++         mtx_destroy(&mem->lazy_mutex);
+    } else {
+       result = tu_bo_init_new_explicit_iova(
+          device, &mem->vk.base, &mem->bo, size, align,
+@@ -3781,8 +3792,7 @@
+    }
+
+    if (!mem->lazy) {
+-      result = tu_add_to_heap(device, mem->bo);
+-      mem->iova = mem->bo->iova;
++      result = tu_add_to_heap(device, mem);
+
+       if (result != VK_SUCCESS) {
+          vk_object_free(&device->vk, NULL, mem);
+@@ -4120,10 +4130,6 @@
+       result =
+          tu_bo_init_dmabuf(device, &mem->bo, pAllocateInfo->allocationSize,
+                            alignment, alloc_flags, fd_info->fd);
+-      if (result == VK_SUCCESS) {
+-         /* take ownership and close the fd */
+-         close(fd_info->fd);
+-      }
+    } else if (mem->vk.ahardware_buffer) {
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+       const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
+@@ -4196,12 +4202,10 @@
+                                name);
+    }
+
+-   if (result == VK_SUCCESS && !mem->lazy) {
+-      result = tu_add_to_heap(device, mem->bo);
+-      mem->iova = mem->bo->iova;
+-   }
++   if (result == VK_SUCCESS && !mem->lazy)
++      result = tu_add_to_heap(device, mem);
+
+    if (result != VK_SUCCESS) {
+       vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
+       tu_memory_emit_report(device, /* mem */ NULL, pAllocateInfo, result);
+       return result;
+@@ -4223,30 +4229,43 @@
+       result = vk_android_get_ahb_layout(mem->vk.ahardware_buffer, &eci,
+                                          a_plane_layouts, TU_MAX_PLANE_COUNT);
+       if (result != VK_SUCCESS) {
++         _tu_destroy_memory(device, mem);
+          vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
++         tu_memory_emit_report(device, NULL, pAllocateInfo, result);
+          return result;
+       }
+
+       assert(mem->image->vk.android_deferred_create_info);
+
+-      __vk_append_struct(mem->image->vk.android_deferred_create_info, &eci);
++      /* The deferred create info survives a failed import and may be retried.
++       * Keep the stack-backed layout chain local to this call.
++       */
++      VkImageCreateInfo image_info = *mem->image->vk.android_deferred_create_info;
++      eci.pNext = image_info.pNext;
++      image_info.pNext = &eci;
+
+       VkExternalMemoryImageCreateInfo external_info = {
+          .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+          .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+       };
+-      __vk_append_struct(mem->image->vk.android_deferred_create_info,
+-                         &external_info);
++      external_info.pNext = image_info.pNext;
++      image_info.pNext = &external_info;
+
+       result = TU_CALLX(device, tu_image_init)(
+-         device, mem->image, mem->image->vk.android_deferred_create_info,
++         device, mem->image, &image_info,
+          eci.drmFormatModifier, a_plane_layouts, TU_IMAGE_ID_ASSIGN);
+       if (result != VK_SUCCESS) {
++         _tu_destroy_memory(device, mem);
+          vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
++         tu_memory_emit_report(device, NULL, pAllocateInfo, result);
+          return result;
+       }
+    }
+ #endif
++
++   /* A failed import leaves ownership of the fd with the caller. */
++   if (fd_info && fd_info->handleType)
++      close(fd_info->fd);
+
+    TU_RMV(heap_create, device, pAllocateInfo, mem);
+
+@@ -4263,16 +4282,14 @@
+ {
+    assert(mem->lazy);
+
+-   if (mem->lazy_initialized) {
+-      if (mem->bo)
+-         return VK_SUCCESS;
+-      else
+-         return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+-   }
+-
+-   VkResult result = VK_SUCCESS;
++   /* Publish the result only after heap accounting and cleanup. */
++   VkResult result = (VkResult) p_atomic_read(&mem->lazy_result);
++   if (result != VK_NOT_READY)
++      return result;
++
+    mtx_lock(&mem->lazy_mutex);
+-   if (!mem->lazy_initialized) {
++   result = (VkResult) p_atomic_read(&mem->lazy_result);
++   if (result == VK_NOT_READY) {
+       char name[64] = "lazy vkAlloc()";
+       if (dev->bo_sizes)
+          snprintf(name, ARRAY_SIZE(name), "lazy vkAlloc(%ldkb)",
+@@ -4282,23 +4299,13 @@
+                                       &mem->bo, mem->size, 0, 0, 0,
+                                       TU_BO_ALLOC_NO_FLAGS,
+                                       &mem->lazy_vma, name);
+-      mem->lazy_initialized = true;
+-
+-      if (result == VK_SUCCESS) {
+-         result = tu_add_to_heap(dev, mem->bo);
+-
+-         if (result != VK_SUCCESS) {
+-            tu_bo_finish(dev, mem->bo);
+-            mem->bo = NULL;
+-         }
+-      }
++      if (result == VK_SUCCESS)
++         result = tu_add_to_heap(dev, mem);
++      else
++         mem->bo = NULL;
++      p_atomic_set(&mem->lazy_result, (int32_t) result);
+    }
+    mtx_unlock(&mem->lazy_mutex);
+-
+-   /* Fail if another thread won the race and failed to allocate a BO */
+-   if (result == VK_SUCCESS && !mem->bo) {
+-      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+-   }
+
+    return result;
+ }
+@@ -4412,7 +4419,9 @@
+                              VkDeviceSize *pCommittedMemoryInBytes)
+ {
+    VK_FROM_HANDLE(tu_device_memory, memory, _memory);
+-   *pCommittedMemoryInBytes = memory->lazy_initialized ? memory->size : 0;
++   *pCommittedMemoryInBytes =
++      memory->lazy && p_atomic_read(&memory->lazy_result) == VK_SUCCESS ?
++      memory->size : 0;
+ }
+
+ static VkResult
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -549,8 +549,8 @@
+
+    /* For lazy memory */
+    bool lazy;
+-   bool lazy_initialized;
++   int32_t lazy_result; /* VK_NOT_READY until the first allocation finishes */
+    struct tu_sparse_vma lazy_vma;
+    mtx_t lazy_mutex;
+
+    struct tu_bo *bo;

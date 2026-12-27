@@ -1,0 +1,175 @@
+// Host-only test of shader reference ownership once a compile has started.
+// The generated translation unit includes actual Mesa excerpts. Test doubles
+// model the cache's reference and each caller's reference separately.
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+constexpr int MESA_SHADER_STAGES = 6, MESA_SHADER_MESH_STAGES = 8;
+constexpr int MESA_SHADER_VERTEX = 0;
+constexpr int count = MESH_AVAILABLE ? MESA_SHADER_MESH_STAGES : MESA_SHADER_STAGES;
+using mesa_shader_stage = unsigned;
+constexpr int VK_SUCCESS = 0, VK_ERROR_OUT_OF_HOST_MEMORY = -1, BLAKE3_KEY_LEN = 32;
+
+struct object { int refs; bool destroyed; };
+struct tu_shader { object base; int inserts; };
+struct nir_shader { int frees; };
+struct tu_serialized_nir { void *data; size_t size; };
+struct tu_nir_shaders { object base; tu_serialized_nir nir[count]; };
+struct vk_sampler_state_array { int finished; };
+struct logical { int vk; };
+struct build { logical *device; int cache; };
+
+struct {
+   bool init_fails;
+   int serialize_fails_at, serialized;
+} faults;
+tu_nir_shaders nir_storage;
+
+void vk_pipeline_cache_object_unref(int *, object *o) {
+   assert(!o->destroyed && o->refs > 0);
+   if (--o->refs == 0)
+      o->destroyed = true;
+}
+// Kept so that the old, direct destruction still compiles and is caught here.
+[[maybe_unused]] void tu_shader_destroy(logical *, tu_shader *s) {
+   assert(s->base.refs == 1 && "destroyed a shader somebody else still uses");
+   s->base.refs = 0;
+   s->base.destroyed = true;
+}
+void ralloc_free(void *) {}
+void ralloc_free(nir_shader *n) { ++n->frees; }
+void vk_sampler_state_array_finish(vk_sampler_state_array *a) { ++a->finished; }
+
+tu_nir_shaders *tu_nir_shaders_init(logical *, const void *, size_t size) {
+   assert(size == BLAKE3_KEY_LEN + 1);
+   if (faults.init_fails)
+      return nullptr;
+   nir_storage = {};
+   nir_storage.base.refs = 1;
+   return &nir_storage;
+}
+bool tu_serialize_nir(nir_shader *n, tu_serialized_nir *out) {
+   if (++faults.serialized == faults.serialize_fails_at)
+      return false;
+   *out = {n, 1};
+   return true;
+}
+tu_nir_shaders *tu_nir_cache_insert(int, tu_nir_shaders *n) {
+   ++n->base.refs;
+   return n;
+}
+tu_shader *tu_pipeline_cache_insert(int, tu_shader *s) {
+   ++s->inserts;
+   ++s->base.refs;
+   return s;
+}
+
+int compile_failure(logical *device, tu_shader **shaders, nir_shader **nir_out,
+                    vk_sampler_state_array *embedded_samplers) {
+   int result = VK_ERROR_OUT_OF_HOST_MEMORY;
+   void *mem_ctx = nullptr;
+   goto fail;
+// COMPILE_FAIL
+}
+
+int after_compile(build *builder, tu_shader *table, int hits, int used, bool retain_nir,
+                  nir_shader *retained) {
+   int result = VK_SUCCESS;
+   int nir[count] = {};
+   (void)nir;
+   unsigned char nir_blake3[BLAKE3_KEY_LEN + 1] = {};
+   nir_shader live[count] = {};
+   nir_shader *live_nir[count] = {}, *post_link_nir[count] = {};
+   tu_shader *shaders[count] = {};
+   tu_nir_shaders *nir_shaders = nullptr;
+   for (int i = 0; i < count; ++i) {
+      if (hits & (1 << i)) shaders[i] = &table[i];
+      if (used & (1 << i)) {
+         live_nir[i] = &live[i];
+         if (retain_nir) post_link_nir[i] = &retained[i];
+      }
+   }
+   bool cache_hit = false;
+   if (!cache_hit) {
+// CACHED
+      // Stand-in for a successful tu_compile_shaders: it fills only the gaps.
+      for (int i = 0; i < count; ++i) {
+         if (live_nir[i] && !shaders[i]) {
+            table[i].base.refs = 1;
+            shaders[i] = &table[i];
+         }
+      }
+// INSERT
+   return result;
+// FAILURE
+}
+
+int main() {
+   logical dev = {};
+   build b = {&dev, 1};
+   unsigned tests = 0;
+   for (int used = 1; used < (1 << count); ++used)
+   for (int hits = 0; hits < (1 << count); ++hits) {
+      if (hits & ~used)
+         continue;
+
+      // A hit has two references: one from the cache and one from this lookup.
+      // Fresh shaders that finished before the failure have only ours.
+      for (int built = 0; built < 2; ++built) {
+         tu_shader table[count] = {};
+         tu_shader *shaders[count] = {};
+         nir_shader out[count] = {};
+         nir_shader *nir_out[count] = {};
+         vk_sampler_state_array samplers[count] = {};
+         for (int i = 0; i < count; ++i) {
+            bool hit = hits & (1 << i);
+            if (!hit && !(built && (used & (1 << i))))
+               continue;
+            table[i].base.refs = hit ? 2 : 1;
+            shaders[i] = &table[i];
+            nir_out[i] = &out[i];
+         }
+         assert(compile_failure(&dev, shaders, nir_out, samplers) == VK_ERROR_OUT_OF_HOST_MEMORY);
+         for (int i = 0; i < count; ++i) {
+            bool hit = hits & (1 << i);
+            assert(table[i].base.refs == int(hit));
+            assert(table[i].base.destroyed == (shaders[i] && !hit));
+            assert(out[i].frees == int(shaders[i] != nullptr));
+            assert(samplers[i].finished == 1);
+         }
+         ++tests;
+      }
+
+      // mode 0: no retained NIR, 1: retained, 2: init fails, 3+: serialize fails.
+      int stages = 0;
+      for (int i = 0; i < count; ++i)
+         stages += (used >> i) & 1;
+      for (int mode = 0; mode < 3 + stages; ++mode) {
+         tu_shader table[count] = {};
+         nir_shader retained[count] = {};
+         faults = {};
+         nir_storage = {};
+         faults.init_fails = mode == 2;
+         faults.serialize_fails_at = mode >= 3 ? mode - 2 : 0;
+         for (int i = 0; i < count; ++i)
+            if (hits & (1 << i)) table[i].base.refs = 2;
+         int result = after_compile(&b, table, hits, used, mode != 0, retained);
+         bool failed = mode >= 2;
+         assert(result == (failed ? VK_ERROR_OUT_OF_HOST_MEMORY : VK_SUCCESS));
+         for (int i = 0; i < count; ++i) {
+            bool hit = hits & (1 << i), use = used & (1 << i);
+            // Success: cache + pipeline. Failure: only the cache's own hits.
+            assert(table[i].base.refs == (failed ? int(hit) : (use ? 2 : 0)));
+            assert(table[i].base.destroyed == (failed && use && !hit));
+            assert(table[i].inserts == int(!failed && use && !hit));
+            assert(retained[i].frees == int(mode != 0 && use));
+         }
+         assert(nir_storage.base.refs == (mode == 1 ? 2 : 0));
+         assert(nir_storage.base.destroyed == (mode >= 3));
+         ++tests;
+      }
+   }
+   printf("%u shader ownership scenarios passed (mesh=%d)\n", tests, MESH_AVAILABLE);
+}

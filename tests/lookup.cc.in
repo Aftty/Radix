@@ -1,0 +1,239 @@
+// Host-only regression test for the patched lookup. The generated translation
+// unit includes actual Mesa excerpts. Test doubles record calls and input bytes.
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <cstdio>
+#include <vector>
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+constexpr int MESA_SHADER_STAGES = 6, MESA_SHADER_MESH_STAGES = 8;
+constexpr int MESA_SHADER_MESH = 7, MESA_SHADER_VERTEX = 0;
+constexpr int count = MESH_AVAILABLE ? MESA_SHADER_MESH_STAGES : MESA_SHADER_STAGES;
+using mesa_shader_stage = unsigned;
+using VkPipelineCreateFlags2KHR = int;
+using VkGraphicsPipelineLibraryFlagsEXT = int;
+constexpr int VK_PIPELINE_CREATE_2_LINK_TIME_OPTIMIZATION_BIT_EXT = 1;
+constexpr int VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_KHR = 2;
+constexpr int VK_PIPELINE_CREATE_2_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT = 4;
+constexpr int VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT = 8;
+constexpr int VK_ERROR_OUT_OF_HOST_MEMORY = -1, VK_PIPELINE_COMPILE_REQUIRED = 1;
+constexpr int VK_SUCCESS = 0, BLAKE3_KEY_LEN = 32;
+struct VkPipelineShaderStageCreateInfo { unsigned char code; };
+struct tu_serialized_nir { void *data; size_t size; };
+struct nir_shader { tu_serialized_nir bytes; };
+struct tu_shader_key { uint32_t word; };
+struct tu_pipeline_layout { unsigned char blake3[32]; };
+struct tu_shader { int base; };
+struct tu_nir_shaders { int base; };
+struct tu_graphics_lib_pipeline {
+   struct { tu_serialized_nir nir; tu_shader_key key; } shaders[count];
+};
+struct physical { bool a840_defer_lto_nir; };
+struct logical { physical *physical_device; int vk, mem_cache; };
+struct build {
+   logical *device;
+   int create_flags, mem_ctx, cache, state;
+   tu_pipeline_layout layout;
+   unsigned num_libraries;
+   tu_graphics_lib_pipeline *libraries[2];
+};
+struct { int flags; } pipeline_feedback;
+struct {
+   int decoded, serialized, compiled, direct, lookups, refs, nir_lookup;
+   int hits, fail_decode, linked, direct_mask, materialized;
+   bool disk, nir_missing;
+   std::vector<int> stages;
+} obs;
+struct blob { const void *data; size_t size; };
+using blake3_hasher = std::vector<unsigned char>;
+blake3_hasher inputs;
+void _mesa_blake3_init(blake3_hasher *ctx) { ctx->clear(); }
+void _mesa_blake3_update(blake3_hasher *ctx, const void *v, size_t n) {
+   auto p = static_cast<const unsigned char *>(v);
+   ctx->insert(ctx->end(), p, p+n);
+}
+void _mesa_blake3_final(blake3_hasher *ctx, unsigned char *out) {
+   inputs = *ctx;
+   memset(out, 0, BLAKE3_KEY_LEN);
+}
+enum ir3_shader_debug { debug_none };
+ir3_shader_debug ir3_shader_debug_hash_key() { return debug_none; }
+void blob_init(blob *b) { *b = {}; }
+void blob_finish(blob *) {}
+void nir_serialize(blob *b, const nir_shader *n, bool strip) {
+   assert(strip);
+   *b = {n->bytes.data, n->bytes.size};
+   ++obs.serialized;
+}
+void vk_pipeline_hash_shader_stage(int, const VkPipelineShaderStageCreateInfo *s,
+                                   void *, unsigned char *out) {
+   assert(s);
+   memset(out, s->code, BLAKE3_KEY_LEN);
+   ++obs.direct;
+}
+// HASH
+void configure(physical *device, const char *fd_name) {
+   // DEVICE
+}
+nir_shader *tu_deserialize_nir(int, logical *, const tu_serialized_nir *n) {
+   static nir_shader temp[count];
+   assert(n && n->data && obs.decoded < count);
+   if (++obs.decoded == obs.fail_decode)
+      return nullptr;
+   temp[obs.decoded - 1].bytes = *n;
+   return &temp[obs.decoded - 1];
+}
+tu_shader *tu_pipeline_cache_lookup(int, const void *key, size_t size, bool *hit) {
+   static tu_shader table[count];
+   assert(size == BLAKE3_KEY_LEN + 1);
+   int s = static_cast<const unsigned char *>(key)[BLAKE3_KEY_LEN];
+   obs.stages.push_back(s);
+   *hit = !obs.disk;
+   if (obs.lookups++ >= obs.hits) return nullptr;
+   ++obs.refs;
+   return &table[s];
+}
+tu_nir_shaders *tu_nir_cache_lookup(int, const void *key, size_t size, bool *hit) {
+   static tu_nir_shaders cached;
+   ++obs.nir_lookup;
+   assert(size == BLAKE3_KEY_LEN + 1);
+   assert(static_cast<const unsigned char *>(key)[BLAKE3_KEY_LEN] == 'N');
+   *hit = !obs.nir_missing && !obs.disk;
+   return obs.nir_missing ? nullptr : &cached;
+}
+void vk_pipeline_cache_object_unref(int *, int *) { assert(obs.refs > 0); --obs.refs; }
+template<typename... Rest>
+int tu_compile_shaders(logical *, int, const VkPipelineShaderStageCreateInfo **stages,
+                       nir_shader **live, Rest...) {
+   ++obs.compiled;
+   for (int i = 0; i < count; ++i) {
+      if (live[i]) obs.materialized |= 1 << i;
+      assert(bool(stages[i]) == bool(obs.direct_mask & (1 << i)));
+   }
+   assert(obs.materialized == obs.linked);
+   return 0;
+}
+int run(build *builder, bool executable_info) {
+   const VkPipelineShaderStageCreateInfo direct_stage = {0x3a};
+   const VkPipelineShaderStageCreateInfo *stage_infos[count] = {};
+   for (int i = 0; i < count; ++i)
+      if (obs.direct_mask & (1 << i)) stage_infos[i] = &direct_stage;
+   bool must_compile = obs.direct_mask != 0, cache_hit = false;
+   bool retain_nir = builder->create_flags & 4;
+   int result = 0, stage_feedbacks = 0;
+   int *post_link_nir = nullptr, *nir_initial_disasm = nullptr;
+   struct pipe_t { int executables_mem_ctx; } pipe = {}, *pipeline = &pipe;
+   tu_shader_key keys[count] = {};
+   // ARRAYS
+   // IMPORT
+   // LOOKUP
+   }
+done:
+   return VK_SUCCESS;
+   // FAILURE
+}
+int bits(int n) {
+   int r = 0;
+   while (n) { r += n & 1; n >>= 1; }
+   return r;
+}
+int main() {
+   unsigned tests = 0;
+   physical gpu = {};
+   logical dev = {&gpu};
+   build b = {&dev};
+   tu_graphics_lib_pipeline vertex = {}, fragment = {};
+   b.num_libraries = 2;
+   b.libraries[0] = &vertex;
+   b.libraries[1] = &fragment;
+   unsigned char data[count][8] = {};
+   for (int s = 0; s < count; ++s) {
+      data[s][0] = 0x80 + s;
+      data[s][4] = 0x40 + s;
+   }
+   // Plain SPIR-V, two retained stages, mixed, tessellation, Linux mesh+task.
+   for (int group = 0; group < (MESH_AVAILABLE ? 5 : 4); ++group) {
+      int linked = std::vector<int>{0, 17, 1, 31, 208}[group];
+      int direct = group == 0 ? 17 : (group == 2 ? 16 : 0);
+      int lookup_mask = linked | direct | (group == 4 ? 1 : 0);
+      int n = bits(lookup_mask);
+      vertex = {}; fragment = {};
+      for (int i = 0; i < count; ++i)
+         if (linked & (1 << i)) {
+            auto &stage = (i == 4 ? fragment : vertex).shaders[i];
+            stage.nir = {data[i], 5};
+            stage.key.word = 221 + i;
+         }
+      for (int flags = 0; flags < 64; ++flags)
+      for (int hits = 0; hits <= n; ++hits)
+      for (int fail = 0; fail <= bits(linked); ++fail) {
+         bool a840 = flags & 1, forbid = flags & 2, retain = flags & 4;
+         bool capture = flags & 8, disk = flags & 16, missing = flags & 32;
+         configure(&gpu, a840 ? "Adreno (TM) 840" : "Adreno (TM) 830");
+         assert(gpu.a840_defer_lto_nir == a840);
+         obs = {};
+         pipeline_feedback = {};
+         obs.fail_decode = fail;
+         obs.hits = hits; obs.disk = disk; obs.nir_missing = missing;
+         obs.linked = linked; obs.direct_mask = direct;
+         b.create_flags = (linked ? 1 : 0) | (flags & 6);
+         b.cache = 1;
+         int res = run(&b, capture);
+         bool full = !capture && hits == n && !(retain && missing);
+         bool materialize = !a840 || (!full && !forbid);
+         bool oom = fail && materialize;
+         assert(res == (oom ? -1 : (!full && forbid ? 1 : 0)));
+         assert(obs.decoded == (oom ? fail : (materialize ? bits(linked) : 0)));
+         assert(obs.serialized == (a840 || oom ? 0 : bits(linked)));
+         assert(obs.compiled == int(!full && !forbid && !oom));
+         assert(obs.direct == (oom && !a840 ? 0 : bits(direct)));
+         assert(pipeline_feedback.flags == (full && !disk && !oom ? 8 : 0));
+         assert(obs.nir_lookup == int(!(oom && !a840) && !capture && hits == n && retain));
+         if (res) assert(obs.refs == 0);
+         if (!capture && !(oom && !a840)) {
+            int cursor = 0;
+            for (int i = 0; i < count && cursor <= hits; ++i) {
+               if (lookup_mask & (1 << i)) {
+                  assert(obs.stages.at(cursor) == i);
+                  ++cursor;
+               }
+            }
+            assert(obs.lookups == cursor);
+         }
+         ++tests;
+      }
+   }
+   // Exact staged bytes, stage keys, layout, state and compute fall-through.
+   obs = {};
+   tu_pipeline_layout layout = {};
+   tu_shader_key keys[count] = {};
+   const VkPipelineShaderStageCreateInfo *stages[count] = {};
+   tu_serialized_nir bytes = {data[0], 5};
+   const tu_serialized_nir *serialized[count] = {&bytes};
+   nir_shader *live[count] = {};
+   unsigned char hash[BLAKE3_KEY_LEN];
+   auto collect = [&](int state) {
+      tu_hash_shaders(hash, 0, stages, serialized, live, &layout, keys, state);
+      return inputs;
+   };
+   auto original = collect(0);
+   assert(original.size() == 32 + 5 + sizeof(*keys) + sizeof(int) + sizeof(ir3_shader_debug));
+   assert(memcmp(original.data()+32, data[0], 5) == 0);
+   layout.blake3[2] = 1;
+   assert(original != collect(0));
+   layout.blake3[2] = 0;
+   keys[0].word = 1;
+   assert(original != collect(0));
+   keys[0].word = 0;
+   assert(original != collect(1));
+   ++data[0][3];
+   assert(original != collect(0));
+   --data[0][3];
+   nir_shader restored = {bytes};
+   live[0] = &restored;
+   assert(original == collect(0));
+   VkPipelineShaderStageCreateInfo compute = {42};
+   tu_hash_compute(hash, 0, &compute, &layout, keys);
+   assert(obs.direct == 1 && obs.serialized == 1);
+   printf("%u lookup scenarios plus hash input checks passed (mesh=%d)\n", tests, MESH_AVAILABLE);
+}

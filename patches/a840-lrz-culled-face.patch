@@ -1,0 +1,139 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 3211885..7716ff7 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8571,6 +8571,18 @@ tu6_stencil_written_based_on_depth_test(
+    }
+ }
+ 
++/* A840 only: only back-facing polygons use the back stencil state (points and
++ * lines use the front one), so with back faces culled nothing tests or writes
++ * stencil through it.  The front state has no such shortcut, because points
++ * and lines are never culled.
++ */
++static bool
++tu6_stencil_back_unused(const struct tu_cmd_buffer *cmd)
++{
++   return cmd->device->physical_device->a840_lrz_culled_face &&
++          (cmd->vk.dynamic_graphics_state.rs.cull_mode & VK_CULL_MODE_BACK_BIT);
++}
++
+ /* Various frontends (ANGLE, zink at least) will enable stencil testing with
+  * what works out to be no-op writes.  Simplify what they give us into flags
+  * that LRZ can use.
+@@ -8582,6 +8594,8 @@ tu6_update_simplified_stencil_state(struct tu_cmd_buffer *cmd)
+       &cmd->vk.dynamic_graphics_state.ds;
+    bool stencil_test_enable = ds->stencil.test_enable;
+ 
++   cmd->state.a840_stencil_back_unused = tu6_stencil_back_unused(cmd);
++
+    if (!stencil_test_enable) {
+       cmd->state.stencil_front_write = false;
+       cmd->state.stencil_back_write = false;
+@@ -8591,7 +8605,8 @@ tu6_update_simplified_stencil_state(struct tu_cmd_buffer *cmd)
+    }
+ 
+    bool stencil_front_writemask = ds->stencil.front.write_mask;
+-   bool stencil_back_writemask = ds->stencil.back.write_mask;
++   bool stencil_back_writemask = ds->stencil.back.write_mask &&
++                                 !cmd->state.a840_stencil_back_unused;
+ 
+    VkStencilOp front_fail_op = static_cast<VkStencilOp>(ds->stencil.front.op.fail);
+    VkStencilOp front_pass_op = static_cast<VkStencilOp>(ds->stencil.front.op.pass);
+@@ -9184,6 +9199,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+                   MESA_VK_DYNAMIC_DS_STENCIL_OP) ||
+       BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
+                   MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK) ||
++      (cmd->vk.dynamic_graphics_state.ds.stencil.test_enable &&
++       tu6_stencil_back_unused(cmd) != cmd->state.a840_stencil_back_unused) ||
+       BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
+                   MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE) ||
+       BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 04c4218..823caa7 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -628,6 +628,8 @@ struct tu_cmd_state
+    bool stencil_back_write;
+    bool stencil_written_on_depth_fail;
+    bool stencil_written_based_on_depth_test;
++   /* A840 only: no fragment can use the back stencil state. */
++   bool a840_stencil_back_unused;
+    bool pipeline_sysmem_single_prim_mode;
+    bool pipeline_has_tess;
+    bool pipeline_disable_gmem;
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 7eb001a..245018e 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1902,6 +1902,10 @@ tu_physical_device_init(struct tu_physical_device *device,
+ 
+    device->expose_double_threadsize = info.props.supports_double_threadsize && !instance->drirc.misc.restrict_subgroup_size_64;
+ 
++   device->a840_lrz_culled_face =
++      strcmp(fd_name, "Adreno (TM) 840") == 0 &&
++      debug_get_bool_option("TU_A840_LRZ_CULLED_FACE", false);
++
+    device->level1_dcache_size = util_cache_granularity();
+    device->has_cached_non_coherent_memory =
+       device->level1_dcache_size > 0 && !DETECT_ARCH_ARM;
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 07037b8..24cfac8 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -151,6 +151,9 @@ struct tu_physical_device
+ 
+    bool expose_double_threadsize;
+ 
++   /* A840 only: LRZ ignores the stencil state of culled back faces. */
++   bool a840_lrz_culled_face;
++
+    /* Whether performance counter selector registers can be written by userspace CSes. */
+    bool is_perf_cntr_selectable;
+ 
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index 91871bd..655d38a 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -1269,11 +1269,12 @@ tu_lrz_track_stencil_tag_state(struct tu_cmd_buffer *cmd, uint32_t a)
+ 
+    const struct vk_stencil_test_face_state &front = ds->stencil.front;
+    const struct vk_stencil_test_face_state &back = ds->stencil.back;
++   const bool back_tagging = cmd->state.a840_stencil_back_unused ||
++                             (back.op.compare == VK_COMPARE_OP_ALWAYS && back.op.pass == VK_STENCIL_OP_REPLACE &&
++                              back.op.depth_fail == VK_STENCIL_OP_KEEP && front.write_mask == back.write_mask);
+    const bool stencil_tagging = ds->stencil.test_enable && front.op.compare == VK_COMPARE_OP_ALWAYS &&
+-                                back.op.compare == VK_COMPARE_OP_ALWAYS && front.op.pass == VK_STENCIL_OP_REPLACE &&
+-                                back.op.pass == VK_STENCIL_OP_REPLACE && front.op.depth_fail == VK_STENCIL_OP_KEEP &&
+-                                back.op.depth_fail == VK_STENCIL_OP_KEEP && front.write_mask != 0 &&
+-                                front.write_mask == back.write_mask;
++                                front.op.pass == VK_STENCIL_OP_REPLACE &&
++                                front.op.depth_fail == VK_STENCIL_OP_KEEP && front.write_mask != 0 && back_tagging;
+ 
+    state.has_depth_dependent_stencil_write = true;
+ 
+@@ -1485,8 +1486,9 @@ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
+       bool frag_may_be_killed_by_stencil =
+          !(cmd->vk.dynamic_graphics_state.ds.stencil.front.op.compare ==
+               VK_COMPARE_OP_ALWAYS &&
+-           cmd->vk.dynamic_graphics_state.ds.stencil.back.op.compare ==
+-              VK_COMPARE_OP_ALWAYS);
++           (cmd->state.a840_stencil_back_unused ||
++            cmd->vk.dynamic_graphics_state.ds.stencil.back.op.compare ==
++               VK_COMPARE_OP_ALWAYS));
+ 
+       /* Stencil test happens after LRZ is written, so if stencil could kill
+        * the fragment - we cannot write LRZ.
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 53524b3..11dfa1e 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -4362,6 +4362,8 @@ tu_pipeline_builder_emit_state(struct tu_pipeline_builder *builder,
+    BITSET_SET(keep, MESA_VK_DYNAMIC_DS_STENCIL_OP);
+    BITSET_SET(keep, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK);
+    BITSET_SET(keep, MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE);
++   if (builder->device->physical_device->a840_lrz_culled_face)
++      BITSET_SET(keep, MESA_VK_DYNAMIC_RS_CULL_MODE);
+ 
+    /* MSAA needs line mode */
+    BITSET_SET(keep, MESA_VK_DYNAMIC_RS_LINE_MODE);

@@ -1,0 +1,94 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index e799e773..ecfafb3c 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -2106,6 +2106,10 @@ tu_physical_device_init(struct tu_physical_device *device,
+ 
+    device->vk.pipeline_cache_import_ops = cache_import_ops;
+ 
++   device->a840_lrz_unused_color =
++      strcmp(fd_name, "Adreno (TM) 840") == 0 &&
++      debug_get_bool_option("TU_A840_LRZ_UNUSED_COLOR", false);
++
+    /* gen8 and onwards must use kernel UAPI for perfcntr management */
+    device->is_perf_cntr_selectable &= (device->info->chip <= 7);
+ 
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index d3226295..14ef3ce6 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -195,6 +195,8 @@ struct tu_physical_device
+       uint32_t type_count;
+       VkMemoryPropertyFlags types[VK_MAX_MEMORY_TYPES];
+    } memory;
++   /* A840 only: colour slots without an attachment do not limit LRZ. */
++   bool a840_lrz_unused_color;
+ 
+    struct tu_queue_family queue_families[TU_MAX_QUEUE_FAMILIES];
+    unsigned num_queue_families;
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 11dfa1e0..67ed6513 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -3420,7 +3420,8 @@ tu_emit_disable_fs(struct tu_disable_fs *disable_fs,
+ 
+ /* Return true if the blend state reads the color attachments. */
+ static tu_lrz_blend_status
+-tu6_calc_blend_lrz(const struct vk_color_blend_state *cb,
++tu6_calc_blend_lrz(const struct tu_device *dev,
++                   const struct vk_color_blend_state *cb,
+                    const struct vk_render_pass_state *rp)
+ {
+    if (cb->logic_op_enable && tu_logic_op_reads_dst(static_cast<VkLogicOp>(cb->logic_op)))
+@@ -3445,7 +3446,17 @@ tu6_calc_blend_lrz(const struct vk_color_blend_state *cb,
+    if (written_color_attachments == 0)
+       return TU_LRZ_BLEND_ALL_COLOR_WRITES_SKIPPED;
+ 
+-   if (written_color_attachments < cb->attachment_count)
++   /* A840: a slot without an attachment holds nothing that an earlier draw
++    * could have written, so writing all the others is a full write.  With
++    * dynamicRenderingUnusedAttachments the pass may have an attachment there
++    * which the pipeline does not know of.
++    */
++   uint32_t needed_color_attachments =
++      dev->physical_device->a840_lrz_unused_color &&
++      !dev->vk.enabled_features.dynamicRenderingUnusedAttachments ?
++      total_color_attachments : cb->attachment_count;
++
++   if (written_color_attachments < needed_color_attachments)
+       return TU_LRZ_BLEND_READS_DEST_OR_PARTIAL_WRITE;
+ 
+    for (unsigned i = 0; i < cb->attachment_count; i++) {
+@@ -3476,11 +3487,12 @@ static const enum mesa_vk_dynamic_graphics_state tu_blend_lrz_state[] = {
+ };
+ 
+ static void
+-tu_emit_blend_lrz(struct tu_lrz_blend *lrz,
++tu_emit_blend_lrz(const struct tu_device *dev,
++                  struct tu_lrz_blend *lrz,
+                   const struct vk_color_blend_state *cb,
+                   const struct vk_render_pass_state *rp)
+ {
+-   lrz->lrz_blend_status = tu6_calc_blend_lrz(cb, rp);
++   lrz->lrz_blend_status = tu6_calc_blend_lrz(dev, cb, rp);
+    lrz->valid = true;
+ }
+ 
+@@ -4259,7 +4271,7 @@ tu_pipeline_builder_emit_state(struct tu_pipeline_builder *builder,
+                    builder->graphics_state.ms->alpha_to_one_enable,
+                    builder->graphics_state.ms->sample_mask);
+    if (EMIT_STATE(blend_lrz, attachments_valid))
+-      tu_emit_blend_lrz(&pipeline->lrz_blend, cb,
++      tu_emit_blend_lrz(builder->device, &pipeline->lrz_blend, cb,
+                         builder->graphics_state.rp);
+    if (EMIT_STATE(bandwidth, attachments_valid))
+       tu_calc_bandwidth(&pipeline->bandwidth, cb,
+@@ -4520,7 +4532,7 @@ tu_emit_draw_state(struct tu_cmd_buffer *cmd)
+    if (!cmd->state.pipeline_blend_lrz &&
+        (EMIT_STATE(blend_lrz) || (cmd->state.dirty & TU_CMD_DIRTY_SUBPASS))) {
+       tu_lrz_blend_status blend_status = tu6_calc_blend_lrz(
+-         &cmd->vk.dynamic_graphics_state.cb, &cmd->state.vk_rp);
++         cmd->device, &cmd->vk.dynamic_graphics_state.cb, &cmd->state.vk_rp);
+       if (blend_status != cmd->state.lrz_blend_status) {
+          cmd->state.lrz_blend_status = blend_status;
+          cmd->state.dirty |= TU_CMD_DIRTY_LRZ;

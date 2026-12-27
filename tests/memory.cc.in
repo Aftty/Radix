@@ -1,0 +1,158 @@
+// Compile functions from the patched Mesa sources, without a GPU or Vulkan loader.
+#include <vulkan/vulkan_core.h>
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+#define p_atomic_read(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
+#define p_atomic_set(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
+#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+#define DIV_ROUND_UP(x, y) (((x) + (y) - 1) / (y))
+#define MIN2(x, y) std::min(x, y)
+#define ROUND_DOWN_TO(x, y) ((x) / (y) * (y))
+#define VK_FROM_HANDLE(type, name, handle) auto *name = reinterpret_cast<type *>(handle)
+#define mesa_loge(...) ((void)0)
+
+constexpr uint64_t MiB = 1ull << 20;
+struct tu_memory_heap { uint64_t size = 8192 * MiB; };
+struct tu_physical_device {
+   tu_memory_heap heap;
+   uint64_t used = 0, *memory_budget = &used;
+   uint64_t mem_available = 0, mem_available_at = 0;
+   bool a840_skip_reserve = false;
+};
+struct tu_device { tu_physical_device *physical_device; bool bo_sizes = false; };
+
+static uint64_t total = 11084 * MiB, available, now = 1;
+static bool reserve = true;
+bool debug_get_bool_option(const char *key, bool fallback) {
+   assert(!strcmp(key, "TU_A840_BUDGET_RESERVE") && fallback);
+   return reserve;
+}
+void configure(tu_physical_device *device, const char *fd_name) {
+   // RESERVE
+}
+uint64_t os_time_get_nano() { return now; }
+bool os_get_total_physical_memory(uint64_t *out) { *out = total; return total != 0; }
+bool os_get_available_system_memory(uint64_t *out) { *out = available; return true; }
+uint64_t
+// BUDGET
+bool
+// AVAILABLE
+VkDeviceSize
+// QUERY
+
+void test_budget() {
+   tu_physical_device gpu;
+   configure(&gpu, "Adreno (TM) 840");
+   const uint64_t used = 6407 * MiB;
+   available = 437 * MiB;
+   assert(tu_get_budget_memory(&gpu, used) == used);
+   available = total / 8 + 1000 * MiB;
+   now += 99999999;
+   assert(tu_get_budget_memory(&gpu, used) == used);
+   ++now;
+   assert(tu_get_budget_memory(&gpu, used) == used + 900 * MiB);
+   assert(tu_get_budget_memory(&gpu, 8100 * MiB) == gpu.heap.size);
+   available = total / 8;
+   now += 100000000;
+   assert(tu_get_budget_memory(&gpu, used) == used);
+   reserve = false;
+   configure(&gpu, "Adreno (TM) 840");
+   assert(tu_get_budget_memory(&gpu, used) == used + 1246 * MiB);
+   configure(&gpu, "Adreno (TM) 830");
+   assert(tu_get_budget_memory(&gpu, used) == used);
+   total = 0;
+   assert(tu_get_budget_memory(&gpu, used) == used + 1246 * MiB);
+}
+
+struct tu_bo { uint64_t size = 16 * MiB, iova = 42; };
+struct tu_device_memory {
+   struct { int base; } vk;
+   bool lazy = false;
+   tu_bo *bo = nullptr;
+   uint64_t size = 16 * MiB, iova = 100;
+   std::mutex lazy_mutex;
+   int32_t lazy_result = VK_NOT_READY;
+   int lazy_vma;
+};
+constexpr int TU_BO_ALLOC_NO_FLAGS = 0;
+void mtx_lock(std::mutex *m) { m->lock(); }
+void mtx_unlock(std::mutex *m) { m->unlock(); }
+void mtx_destroy(std::mutex *) {}
+void tu_sparse_vma_finish(tu_device *, int *) {}
+VkResult vk_errorf(tu_device *, VkResult result, const char *) { return result; }
+bool vk_memory_budget_try_add(uint64_t *used, int, uint64_t size, uint64_t limit) {
+   if (size > limit - *used) return false;
+   *used += size;
+   return true;
+}
+void vk_memory_budget_sub(uint64_t *used, int, uint64_t size) {
+   assert(*used >= size);
+   *used -= size;
+}
+static int creates, finishes;
+static bool fail_create;
+void tu_bo_finish(tu_device *, tu_bo *bo) {
+   assert(bo);
+   ++finishes;
+   delete bo;
+}
+VkResult tu_bo_init_new_explicit_iova(tu_device *, int *, tu_bo **out, uint64_t,
+                                     int, int, int, int, int *, const char *) {
+   ++creates;
+   if (fail_create) return VK_ERROR_OUT_OF_HOST_MEMORY;
+   *out = new tu_bo;
+   return VK_SUCCESS;
+}
+VkResult
+// CHARGE
+VkResult
+// LAZY
+void
+// DESTROY
+void
+// COMMITTED
+
+void test_heap(bool lazy, VkResult expected) {
+   tu_physical_device gpu;
+   tu_device dev{&gpu};
+   tu_device_memory mem;
+   mem.lazy = lazy;
+   creates = finishes = 0;
+   fail_create = expected == VK_ERROR_OUT_OF_HOST_MEMORY;
+   const uint64_t initial = gpu.heap.size - mem.size + (expected == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   gpu.used = initial;
+   if (lazy) {
+      std::thread threads[8];
+      for (auto &t : threads)
+         t = std::thread([&] { assert(tu_allocate_lazy_memory(&dev, &mem) == expected); });
+      for (auto &t : threads) t.join();
+      assert(creates == 1);
+      VkDeviceSize committed;
+      tu_GetDeviceMemoryCommitment(nullptr, reinterpret_cast<VkDeviceMemory>(&mem), &committed);
+      assert(committed == (expected == VK_SUCCESS ? mem.size : 0));
+   } else {
+      mem.bo = new tu_bo;
+      assert(tu_add_to_heap(&dev, &mem) == expected);
+   }
+   const bool success = expected == VK_SUCCESS;
+   assert(gpu.used == initial + (success ? mem.size : 0));
+   assert(mem.iova == (!lazy && success ? 42 : 100));
+   assert((mem.bo != nullptr) == success);
+   assert(finishes == (expected == VK_ERROR_OUT_OF_DEVICE_MEMORY));
+   _tu_destroy_memory(&dev, &mem);
+   assert(gpu.used == initial && finishes == !fail_create);
+}
+
+int main() {
+   test_budget();
+   for (bool lazy : {false, true}) {
+      test_heap(lazy, VK_SUCCESS);
+      test_heap(lazy, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   }
+   test_heap(true, VK_ERROR_OUT_OF_HOST_MEMORY);
+}

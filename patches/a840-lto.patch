@@ -1,0 +1,208 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1729,6 +1729,7 @@
+ 
+    const struct fd_dev_info info = fd_dev_info(&device->dev_id);
+    assert(info.chip);
++   device->a840_defer_lto_nir = strcmp(fd_name, "Adreno (TM) 840") == 0;
+ 
+    /* Print a suffix for GPUs with ray-intersection support if raytracing is
+     * disabled by the SW fuse, in an attempt to avoid confusion when apps
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -178,6 +178,7 @@
+    struct fd_dev_id dev_id;
+    struct fd_dev_info dev_info;
+    const struct fd_dev_info *info;
++   bool a840_defer_lto_nir;
+ 
+    int msm_major_version;
+    int msm_minor_version;
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -1550,15 +1550,20 @@
+               VkPipelineCreateFlags2KHR pipeline_flags,
+               const VkPipelineShaderStageCreateInfo *stage,
+               const nir_shader *nir,
+-              const struct tu_shader_key *key)
+-{
+-
++              const struct tu_shader_key *key,
++              const struct tu_serialized_nir *serialized = nullptr)
++{
+    if (nir) {
+       struct blob blob;
+       blob_init(&blob);
+       nir_serialize(&blob, nir, true);
+       _mesa_blake3_update(ctx, blob.data, blob.size);
+       blob_finish(&blob);
++   } else if (serialized) {
++      /* The library already owns a complete stripped NIR serialization.
++       * Hash its contents, never the address or the allocation capacity.
++       */
++      _mesa_blake3_update(ctx, serialized->data, serialized->size);
+    } else {
+       unsigned char stage_hash[BLAKE3_KEY_LEN];
+       vk_pipeline_hash_shader_stage(pipeline_flags, stage, NULL, stage_hash);
+@@ -1571,7 +1576,8 @@
+ tu_hash_shaders(unsigned char *hash,
+                 VkPipelineCreateFlags2KHR pipeline_flags,
+                 const VkPipelineShaderStageCreateInfo **stages,
+-                nir_shader *const *nir,
++                const struct tu_serialized_nir *const *nir,
++                nir_shader *const *live_nir,
+                 const struct tu_pipeline_layout *layout,
+                 const struct tu_shader_key *keys,
+                 VkGraphicsPipelineLibraryFlagsEXT state)
+@@ -1587,5 +1593,6 @@
+       if (stages[i] || nir[i]) {
+-         tu_hash_stage(&ctx, pipeline_flags, stages[i], nir[i], &keys[i]);
++         tu_hash_stage(&ctx, pipeline_flags, stages[i], live_nir[i], &keys[i],
++                       nir[i]);
+       }
+    }
+    _mesa_blake3_update(&ctx, &state, sizeof(state));
+@@ -1821,7 +1828,11 @@
+    }
+ 
+    /* Forward declare everything due to the goto usage */
+-   nir_shader *nir[ARRAY_SIZE(stage_infos)] = { NULL };
++   /* Borrow library blobs only until this synchronous build returns. Stage
++    * presence, including mesh emulation, must not depend on decoding them.
++    */
++   const struct tu_serialized_nir *nir[ARRAY_SIZE(stage_infos)] = {};
++   nir_shader *live_nir[ARRAY_SIZE(stage_infos)] = {};
+    struct tu_shader *shaders[ARRAY_SIZE(stage_infos)] = { NULL };
+    nir_shader *post_link_nir[ARRAY_SIZE(nir)] = { NULL };
+    struct tu_serialized_nir retained_nir[ARRAY_SIZE(nir)] = {};
+@@ -1929,10 +1940,13 @@
+          for (unsigned j = 0; j < ARRAY_SIZE(library->shaders); j++) {
+             if (library->shaders[j].nir.data) {
+                assert(!nir[j]);
+-               nir[j] = tu_deserialize_nir(builder->mem_ctx, builder->device,
+-                                           &library->shaders[j].nir);
+-               if (!nir[j])
+-                  return VK_ERROR_OUT_OF_HOST_MEMORY;
++               nir[j] = &library->shaders[j].nir;
++               if (!builder->device->physical_device->a840_defer_lto_nir) {
++                  live_nir[j] = tu_deserialize_nir(builder->mem_ctx,
++                                                   builder->device, nir[j]);
++                  if (!live_nir[j])
++                     return VK_ERROR_OUT_OF_HOST_MEMORY;
++               }
+                keys[j] = library->shaders[j].key;
+                must_compile = true;
+             }
+@@ -2008,7 +2022,7 @@
+ 
+    unsigned char pipeline_blake3[BLAKE3_KEY_LEN];
+    tu_hash_shaders(pipeline_blake3, builder->create_flags, stage_infos, nir,
+-                   &builder->layout, keys, builder->state);
++                   live_nir, &builder->layout, keys, builder->state);
+ 
+    unsigned char nir_blake3[BLAKE3_KEY_LEN + 1];
+    memcpy(nir_blake3, pipeline_blake3, sizeof(pipeline_blake3));
+@@ -2055,7 +2069,8 @@
+          cache_hit &= !!nir_shaders;
+       }
+ 
+-      if (application_cache_hit && builder->cache != builder->device->mem_cache) {
++      if (cache_hit && application_cache_hit &&
++          builder->cache != builder->device->mem_cache) {
+          pipeline_feedback.flags |=
+             VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
+       }
+@@ -2064,13 +2079,40 @@
+    if (!cache_hit) {
+       if (builder->create_flags &
+           VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_KHR) {
+-         return VK_PIPELINE_COMPILE_REQUIRED;
++         result = VK_PIPELINE_COMPILE_REQUIRED;
++         goto fail_lookup;
++      }
++
++      /* Partial hits still need every linked stage for lowering and linking.
++       * A complete hit never needs mutable NIR on A840.
++       */
++      if (builder->device->physical_device->a840_defer_lto_nir &&
++          (builder->create_flags & VK_PIPELINE_CREATE_2_LINK_TIME_OPTIMIZATION_BIT_EXT)) {
++         for (unsigned i = 0; i < ARRAY_SIZE(nir); ++i) {
++            if (!nir[i])
++               continue;
++            live_nir[i] = tu_deserialize_nir(builder->mem_ctx, builder->device,
++                                             nir[i]);
++            if (!live_nir[i]) {
++               result = VK_ERROR_OUT_OF_HOST_MEMORY;
++               goto fail_lookup;
++            }
++         }
+       }
+ 
++      /* Hits already belong to the cache. Remember them so that inserting the
++       * newly compiled stages does not write them to the disk cache again.
++       */
++      uint32_t cached_stages = 0;
++      for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i) {
++         if (shaders[i])
++            cached_stages |= 1u << i;
++      }
++
+       result = tu_compile_shaders(builder->device,
+                                   builder->create_flags,
+                                   stage_infos,
+-                                  nir,
++                                  live_nir,
+                                   keys,
+                                   &builder->layout,
+                                   pipeline_blake3,
+@@ -2101,7 +2143,7 @@
+ 
+          if (!serialized) {
+             result = VK_ERROR_OUT_OF_HOST_MEMORY;
+-            goto fail;
++            goto fail_lookup;
+          }
+ 
+          nir_shaders = tu_nir_cache_insert(builder->cache, nir_shaders);
+@@ -2109,7 +2151,7 @@
+ 
+       for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < ARRAY_SIZE(nir);
+            stage = static_cast<mesa_shader_stage>(stage + 1)) {
+-         if (!nir[stage])
++         if (!live_nir[stage] || (cached_stages & (1u << stage)))
+             continue;
+ 
+          shaders[stage] = tu_pipeline_cache_insert(builder->cache, shaders[stage]);
+@@ -2245,6 +2287,15 @@
+ 
+    return VK_SUCCESS;
+ 
++fail_lookup:
++   /* Every non-null entry holds one reference here, from an earlier cache hit
++    * or from a completed compile. When tu_compile_shaders itself fails it has
++    * already dropped them, so that path jumps to fail instead.
++    */
++   for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i) {
++      if (shaders[i])
++         vk_pipeline_cache_object_unref(&builder->device->vk, &shaders[i]->base);
++   }
+ fail:
+    if (nir_shaders)
+       vk_pipeline_cache_object_unref(&builder->device->vk,
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -4575,6 +4575,9 @@
+         stage = static_cast<mesa_shader_stage>(stage + 1)) {
+       if (shaders[stage]) {
+-         tu_shader_destroy(device, shaders[stage]);
++         /* A partial cache hit passes in shaders that the cache and other
++          * pipelines may still use. Drop our reference, never the object.
++          */
++         vk_pipeline_cache_object_unref(&device->vk, &shaders[stage]->base);
+       }
+       if (nir_out && nir_out[stage]) {
+          ralloc_free(nir_out[stage]);

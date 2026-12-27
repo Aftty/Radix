@@ -1,0 +1,57 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index c663a15a..e799e773 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -2084,6 +2084,10 @@ tu_physical_device_init(struct tu_physical_device *device,
+       }
+    }
+ 
++   device->a840_lrz_readonly =
++      strcmp(fd_name, "Adreno (TM) 840") == 0 &&
++      debug_get_bool_option("TU_A840_LRZ_READONLY", false);
++
+ #ifdef TU_USE_WSI_PLATFORM
+    result = tu_wsi_init(device);
+    if (result != VK_SUCCESS) {
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index bb061e54..d3226295 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -146,6 +146,8 @@ struct tu_physical_device
+    bool has_sparse_prr;
+    /* Whether lazy allocations are supported. */
+    bool has_lazy_bos;
++   /* A840 only: draws that write no depth never switch LRZ off. */
++   bool a840_lrz_readonly;
+    /* Whether allocations can be aligned. */
+    bool has_iova_align;
+    /* Whether the kernel can read the GPU timestamp. */
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index f41265d1..912f77e4 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -1408,7 +1408,12 @@ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
+    }
+ 
+    if (disable_lrz_due_to_fs) {
+-      if (cmd->state.lrz.prev_direction != TU_LRZ_UNKNOWN || !cmd->state.lrz.gpu_dir_tracking) {
++      /* A840: a draw that writes no depth cannot make LRZ wrong, so it is
++       * enough to leave LRZ out of this draw.
++       */
++      if (cmd->state.lrz.prev_direction != TU_LRZ_UNKNOWN || !cmd->state.lrz.gpu_dir_tracking ||
++          (!z_write_enable &&
++           cmd->device->physical_device->a840_lrz_readonly)) {
+          perf_debug(cmd->device, "Skipping LRZ due to FS");
+          temporary_disable_lrz = true;
+       } else {
+@@ -1508,7 +1513,9 @@ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
+       /* Stencil test happens after LRZ is written, so if stencil could kill
+        * the fragment - we cannot write LRZ.
+        */
+-      if (frag_may_be_killed_by_stencil) {
++      if (frag_may_be_killed_by_stencil &&
++          (z_write_enable ||
++           !cmd->device->physical_device->a840_lrz_readonly)) {
+          tu_lrz_disable_write_for_rp(cmd, "Stencil may kill fragments");
+       }
+ 

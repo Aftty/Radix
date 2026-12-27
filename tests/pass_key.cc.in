@@ -1,0 +1,74 @@
+// Minimal stand-ins for the inputs of the real tu_autotune::rp_key constructor.
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#define XXH_INLINE_ALL
+#include "util/xxhash.h"
+#define PACKED __attribute__((packed))
+enum { VK_IMAGE_ASPECT_COLOR_BIT=1, VK_IMAGE_ASPECT_DEPTH_BIT=2, VK_IMAGE_ASPECT_STENCIL_BIT=4 };
+struct attachment {
+   bool load, store, load_stencil, store_stencil, will_be_resolved;
+   unsigned clear_mask;
+};
+struct tu_render_pass { unsigned attachment_count; attachment attachments[8]; };
+struct tu_framebuffer { unsigned width, height, layers; };
+struct image_data { uint64_t id; };
+struct image_view { image_data *image; struct { uint32_t offset; bool ubwc_enabled; } view; };
+struct physical { bool a840_pass_key; };
+struct device_data { physical *physical_device; };
+struct tu_cmd_buffer {
+   device_data *device;
+   struct {
+      bool per_layer_render_area;
+      image_view *attachments[8];
+      struct { struct { unsigned width, height; } extent; } render_areas[1];
+   } state;
+};
+struct tu_autotune {
+   struct rp_key {
+      uint64_t hash;
+      rp_key(const tu_render_pass *, const tu_framebuffer *, const tu_cmd_buffer *);
+   };
+};
+
+// CONSTRUCTOR
+
+int main() {
+   for (unsigned n : {1u, 5u, 6u, 8u}) {
+      physical gpu{};
+      device_data device{&gpu};
+      tu_framebuffer fb{1920, 1080, 1};
+      tu_cmd_buffer cmd{&device};
+      cmd.state.render_areas[0].extent = {1920, 1080};
+      tu_render_pass pass{n};
+      image_data img{42};
+      image_view iv{&img};
+      for (unsigned i = 0; i < n; ++i)
+         cmd.state.attachments[i] = &iv;
+      auto key = [&] { return tu_autotune::rp_key(&pass, &fb, &cmd).hash; };
+      auto &att = pass.attachments[n-1];
+      const auto old = key();
+      att.clear_mask = 1;
+      assert(old == key());
+      gpu.a840_pass_key = true;
+      cmd.state.per_layer_render_area = true;
+      assert(old == key());
+      cmd.state.per_layer_render_area = false;
+      const auto clear = key();
+      att.clear_mask = 0;
+      const auto discard = key();
+      assert(clear != discard);
+      for (auto bit : {&att.load, &att.store, &att.load_stencil, &att.store_stencil,
+                       &att.will_be_resolved, &iv.view.ubwc_enabled}) {
+         *bit = true;
+         assert(key() != discard && key() != clear);
+         *bit = false;
+      }
+      cmd.state.render_areas[0].extent = {960, 540};
+      assert(key() != discard);
+      gpu.a840_pass_key = false;
+      assert(key() == old);
+   }
+}
