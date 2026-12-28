@@ -1,0 +1,50 @@
+name: Attach verified Radix v1.2.0 files to draft
+on:
+  push:
+    branches: [builds/v1.2.0]
+permissions: {}
+jobs:
+  upload:
+    if: github.repository == 'Aftty/Radix' && github.event.before == '5c47921b86f3ab145e76118653f9e20d8395f6f5'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: write
+    steps:
+      - name: Read the pinned build archive
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5c47921b86f3ab145e76118653f9e20d8395f6f5
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check source revision, checksums and package
+        working-directory: artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5c47921b86f3ab145e76118653f9e20d8395f6f5
+          test "$(git rev-parse HEAD^)" = 17fa2af2fd92b73599b50b59a3520cc0406972c1
+          echo '8952b7459f6f465c22d3c57747423ef6a27b7cd8877790dc444ef0ea5479d9a3  Radix-v1.2.0-SHA256SUMS.txt' | sha256sum -c -
+          sha256sum -c Radix-v1.2.0-SHA256SUMS.txt
+          xz -t Radix-v1.2.0-source.tar.xz
+          unzip -tq Radix-v1.2.0-Android.zip
+          python3 ../tests/check_zip.py Radix-v1.2.0-Android.zip
+      - name: Attach files only to the verified v1.2.0 draft
+        working-directory: artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api=repos/Aftty/Radix/releases/500423510
+          gh api "$api" | jq -e '.draft and (.prerelease == false) and .tag_name=="v1.2.0" and .target_commitish=="17fa2af2fd92b73599b50b59a3520cc0406972c1" and (.assets | length)==0'
+          upload() {
+            gh api --method POST -H "Content-Type: $2" --input "$1" \
+              "https://uploads.github.com/$api/assets?name=$1" | \
+              jq -e --arg name "$1" --arg digest "sha256:$(sha256sum "$1" | cut -d' ' -f1)" \
+              '.name==$name and .digest==$digest and .state=="uploaded"'
+          }
+          upload Radix-v1.2.0-Android.zip application/zip
+          upload Radix-v1.2.0-source.tar.xz application/x-xz
+          upload Radix-v1.2.0-SHA256SUMS.txt text/plain
+          gh api "$api" | jq -e '.draft and (.assets | length)==3'
