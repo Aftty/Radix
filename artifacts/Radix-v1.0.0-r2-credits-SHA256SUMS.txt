@@ -1,0 +1,2 @@
+5460559f6569646abaf7f478a749495fc39ca616d4397b99ef351b1ecba0419d  Radix-v1.0.0-r2-credits-Android.zip
+3d3cde265a6fda9764805281a46c62a904a94e82abdc5ae2d58dc346bff07f96  Radix-v1.0.0-r2-credits-source.tar.xz

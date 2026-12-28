@@ -1,6 +1,8 @@
 # Radix v1.0.0-r2
 
-Android ARM64 Vulkan test driver for Adreno 840. Radix applies its own patch set directly to a pinned Mesa Turnip tree and builds the KGSL driver with the Android NDK. This revision is a private test candidate. The published v1.0.0 is a separate build.
+Android ARM64 Vulkan test driver for Adreno 840. Radix applies its own patch set directly to a pinned Mesa Turnip tree and builds the KGSL driver with the Android NDK. This branch archives a test build. On-device verification of the display fix is pending. [Radix v1.0.0](https://github.com/Aftty/Radix/releases/tag/v1.0.0) remains the stable release.
+
+[Android ZIP](artifacts/Radix-v1.0.0-r2-credits-Android.zip) · [Full source](artifacts/Radix-v1.0.0-r2-credits-source.tar.xz) · [SHA-256 checksums](artifacts/Radix-v1.0.0-r2-credits-SHA256SUMS.txt)
 
 ## Credits
 
@@ -12,7 +14,7 @@ Thank you to the Mesa and Freedreno developers for continuing to build and maint
 
 ## 설치와 확인
 
-이번 패키지는 기존 r2에 감사 문구를 추가한 버전입니다. 드라이버 바이너리와 설정은 동일하므로 기존 r2 사용자는 다시 설치할 필요가 없습니다.
+이 브랜치에는 기존 r2에 감사 문구를 추가한 시험판을 보관합니다. 드라이버 바이너리와 설정은 동일하므로 기존 r2 사용자는 다시 설치할 필요가 없습니다.
 
 1. 앱에서 사용하던 정상 드라이버를 보관하세요. 기존 공개본 v1.0.0과 이번 시험판은 구분됩니다.
 2. Android 11 이상 ARM64 환경에서 사용자 Vulkan 드라이버를 지원하는 앱의 드라이버 가져오기 메뉴를 여세요.
