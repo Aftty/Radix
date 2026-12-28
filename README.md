@@ -1,10 +1,23 @@
-# Radix 1.1.0-dev.4
+# Radix v1.2.0
 
-Galaxy S26 Ultra의 Adreno 840용 Android ARM64/KGSL 시험판입니다. dev.3에서 정상 표시됐다는 사용자 보고를 바탕으로 화면 버퍼 처리와 압축 요청 기본값을 유지했습니다. dev.4의 실기기 화면, 발열, 프레임 드롭은 검증 전입니다.
+Aftty의 Android ARM64용 Mesa Turnip Vulkan 드라이버입니다. Adreno 840과 KGSL 커널을 우선 대상으로 합니다. Android 11(API 30) 이상에서 사용자 GPU 드라이버를 불러올 수 있는 앱에 적용합니다.
 
-**[dev.4 Android ZIP](https://github.com/Aftty/Radix/releases/download/v1.1.0-dev.4/Radix-v1.1.0-dev.4-Android.zip)** · [검증 결과](docs/1.1-dev4-validation.md) · [Claude Code 검토 지시서](docs/claude-dev4.md) · [dev.3으로 복구](https://github.com/Aftty/Radix/releases/tag/v1.1.0-dev.3)
+**[Android ZIP 다운로드](https://github.com/Aftty/Radix/releases/download/v1.2.0/Radix-v1.2.0-Android.zip)** · [릴리스](https://github.com/Aftty/Radix/releases/tag/v1.2.0) · [검증과 인수인계](docs/1.2-validation.md) · [전체 소스](https://github.com/Aftty/Radix/releases/download/v1.2.0/Radix-v1.2.0-source.tar.xz) · [SHA-256](https://github.com/Aftty/Radix/releases/download/v1.2.0/Radix-v1.2.0-SHA256SUMS.txt)
 
-ZIP을 압축 해제하지 않고 앱의 사용자 GPU 드라이버 메뉴에서 가져오세요. 앱을 완전히 종료하고 다시 열어 driverInfo의 **Radix 1.1.0-dev.4**를 확인하세요. 화면이 손상되거나 멈추면 dev.3을 다시 선택하고 앱을 재시작하세요.
+## 설치와 복구
+
+1. 사용 중인 드라이버를 보관하고 앱의 사용자 GPU 드라이버 메뉴에서 `Radix-v1.2.0-Android.zip`을 압축 그대로 가져오세요.
+2. **Radix v1.2.0**을 선택한 뒤 앱을 완전히 종료하고 다시 시작하세요. 드라이버 정보의 `Radix 1.2.0`을 확인하세요.
+3. 첫 화면과 미션 진입, 백그라운드 복귀, 화면 재생성을 확인하세요. 검은 화면이나 색 타일, 멈춤이 생기면 [dev.3 ZIP](https://github.com/Aftty/Radix/releases/download/v1.1.0-dev.3/Radix-v1.1.0-dev.3-Android.zip)을 다시 선택하고 앱을 재시작하세요. 게임 데이터는 그대로 두세요.
+
+Android ZIP SHA-256은 `db42c6e3dbfa594d094d4d3dfc1026beefb888ba19f0a0dc1b4ff671cd2d7cdb`입니다.
+
+## 변경점과 검증 범위
+
+- **화면 버퍼** — A840에서 Vulkan과 Android가 서로 다른 RGB 채널 순서나 비트 폭을 지정했을 때 구형 핸들의 플래그만으로 압축을 판단하던 경로를 차단했습니다. 정상 조합은 기존의 명시적 LINEAR·UBWC 정보와 Mapper 5, 크기 및 메모리 배치 검사를 사용합니다.
+- **명령 기록** — dev.4의 A840 연속 바인딩 최적화를 유지했습니다. 앱의 FPS 제한, 프레임 생성, 발열 보호 설정은 바꾸지 않습니다.
+- **호환성** — dev.3에서 도입한 블렌드 상태 복원, 디스크립터 슬롯과 셰이더 캐시 일치 검사, 할당 실패 처리를 포함합니다. 패키지 검사에서는 최종 ZIP 안의 HMI와 정확한 드라이버 버전, 패치 순서도 대조합니다.
+- **실기기** — Galaxy S26 Ultra에서 HITMAN 화면이 정상이라는 사용자 보고는 dev.3에 해당합니다. v1.2.0의 실기기 출력과 장시간 안정성, 전력 및 스왑 변화는 미검증입니다. Adreno 810·812·825·829·830·831은 호스트에서 기기 생성까지 확인했습니다. 845·850은 등록하지 않았습니다.
 
 ## 주요 옵션
 
@@ -14,31 +27,26 @@ ZIP을 압축 해제하지 않고 앱의 사용자 GPU 드라이버 메뉴에서
 - 큰 명령 스트림 버퍼의 회수는 기본 켜짐입니다. `TU_CS_RECLAIM=0`으로 끕니다. SSBO의 32비트 바이트 오프셋 순환은 `TU_SSBO_OFFSET_WRAP=1`로 켭니다. 기본값은 꺼짐이며 셰이더 캐시 키가 달라집니다.
 - `TU_A810_SHORT_GMEM_SYSMEM=1`, `TU_A829_SHORT_GMEM_SYSMEM=1`은 해당 칩의 GMEM 용량이 부족할 때만 적용됩니다. `TU_A83X_CP2077_SPLIT=1`은 830·831에서 조건에 맞는 Cyberpunk2077.exe 직접 드로우만 분할합니다. 세 옵션 모두 기본 꺼짐입니다. 845·850은 드라이버에 등록하지 않았습니다.
 
-## dev.4 빌드
+## 빌드와 검증
 
-Linux x86-64에서 아래 r2 도구 목록에 libdrm, libarchive, libxml2, Lua 5.4 개발 패키지를 추가합니다. Mesa no-op DRM shim으로 호스트 명령을 검사하며 실제 GPU 실행이나 화면 출력은 확인할 수 없습니다. 깨끗한 기준 소스 압축본의 `sources/`만 복사하거나 아래 첫 명령으로 원본을 준비합니다.
+Mesa 27.0.0-devel `378259423449d7b45f335ae4c6b4b7d10ba61549`와 NDK r26d `26.3.11579264`를 사용합니다. [고정 입력](upstream.json)을 확인하고 원본 `sources/mesa`는 그대로 두세요. [패치 목록](patches/series.json)의 35개 패치는 작업 사본에 순서대로 적용됩니다.
+
+Linux x86-64에서 C/C++17 컴파일러, Git, curl, pkg-config, binutils, flex, bison, m4, glslangValidator, zlib·libdrm·libarchive·libxml2·Lua 5.4 개발 패키지, Python 3.10 이상과 Meson, Ninja, Mako, PyYAML, packaging이 필요합니다. lxml과 spirv-val이 있으면 추가 검사를 수행합니다.
+
+전체 소스 압축본에는 Mesa와 Expat 입력이 포함됩니다. 오프라인에서는 압축을 푼 디렉터리에서 실행하세요. Git으로 내려받은 경우 첫 실행에 원본을 가져옵니다.
 
 ```sh
 set -euo pipefail
 test -d sources/mesa || bash scripts/fetch.sh
 export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
-python3 -m unittest discover -s tests
 BUILD_JOBS=4 bash build.sh
-unzip -t dist/Radix-v1.1.0-dev.4-Android.zip
-sha256sum dist/Radix-v1.1.0-dev.4-Android.zip
+unzip -t dist/Radix-v1.2.0-Android.zip
+sha256sum dist/Radix-v1.2.0-Android.zip
 ```
 
-[dev.3 통합 기록](docs/1.1-validation.md) · [dev.1과 dev.2 인계](docs/1.1-handoff.md)
+태그의 소스에서 `python3 tests/check_zip.py /path/to/Radix-v1.2.0-Android.zip`으로 다운로드한 패키지도 확인할 수 있습니다. 배포본의 SHA-256과 대조하세요. 호스트 시험에는 Mesa의 no-op DRM shim을 사용합니다. 휴대전화의 실제 GPU 실행과 화면 출력은 기기에서 따로 확인해야 합니다.
 
-아래 내용과 링크는 이전 정식판 r2에 해당합니다.
-
-# Radix v1.0.0-r2 (Credits)
-
-Radix is a Mesa Turnip Vulkan driver for Android ARM64 apps with custom GPU driver support. This version targets Adreno 840 and builds directly from Mesa with the Android NDK.
-
-**[Download the Android driver](https://github.com/Aftty/Radix/releases/download/v1.0.0-r2-credits/Radix-v1.0.0-r2-credits-Android.zip)** · [Release notes](https://github.com/Aftty/Radix/releases/tag/v1.0.0-r2-credits) · [Full source](https://github.com/Aftty/Radix/releases/download/v1.0.0-r2-credits/Radix-v1.0.0-r2-credits-source.tar.xz) · [SHA-256 checksums](https://github.com/Aftty/Radix/releases/download/v1.0.0-r2-credits/Radix-v1.0.0-r2-credits-SHA256SUMS.txt)
-
-The Android driver binary is identical to r2. The Credits package adds acknowledgments to the driver description and documentation. The Adreno 840 display change still needs confirmation on hardware. Keep [v1.0.0](https://github.com/Aftty/Radix/releases/tag/v1.0.0) available for rollback.
+이전 기록은 [dev.4](docs/1.1-dev4-validation.md), [dev.3](docs/1.1-validation.md), [dev.1과 dev.2](docs/1.1-handoff.md), [r2](https://github.com/Aftty/Radix/blob/v1.0.0-r2-credits/README.md)에서 확인할 수 있습니다.
 
 ## Credits
 
@@ -47,77 +55,6 @@ Special thanks to the [Droid-Deck team](https://github.com/Droid-Deck/Drivers) a
 DD-Turnip을 만든 Droid-Deck 팀과 모든 기여자분들께 감사드립니다. 여러분이 공개한 Android 패치와 빌드 스크립트 덕분에 Radix의 첫 버전을 출시할 수 있었습니다.
 
 Thank you to the Mesa and Freedreno developers for continuing to build and maintain Turnip. See [the credits](CREDITS.txt) and [project history](NOTICE).
-
-## 설치와 확인
-
-이번 패키지는 기존 r2에 감사 문구를 추가한 버전입니다. 드라이버 바이너리와 설정은 동일하므로 기존 r2 사용자는 다시 설치할 필요가 없습니다.
-
-1. 앱에서 사용하던 정상 드라이버를 보관하세요. 문제가 생기면 [v1.0.0](https://github.com/Aftty/Radix/releases/tag/v1.0.0)으로 돌아갈 수 있습니다.
-2. Android 11 이상 ARM64 환경에서 사용자 Vulkan 드라이버를 지원하는 앱의 드라이버 가져오기 메뉴를 여세요.
-3. **Radix-v1.0.0-r2-credits-Android.zip**을 압축 그대로 선택하세요. 소스 압축 파일은 개발용입니다.
-4. **Radix v1.0.0-r2**를 선택하고 앱을 완전히 종료한 뒤 다시 시작하세요. 첫 실행은 별도 옵션 없이 진행하세요.
-5. 앱에서 Vulkan 정보를 표시한다면 driverInfo에 표시된 **Radix 1.0.0-r2**를 확인하세요. GPU 이름에는 Turnip이 남아 있습니다. 검은 화면, 색상 깨짐, 강제 종료가 생기면 기존 드라이버로 돌아가세요.
-
-드라이버가 적용되는 범위는 앱 내부입니다. 이 빌드는 Adreno 840과 호환되는 KGSL 커널을 우선 대상으로 합니다. Adreno 845·850은 이 버전의 GPU 목록에 없습니다. 810·812·825·829·830·831의 일부 칩 ID는 Mesa에 등록되어 있지만 실제 기기별 호환성은 확인되지 않았습니다.
-
-## r1에서 달라진 점
-
-r1에서 조작 버튼은 정상적으로 보이지만 게임 화면에 일정한 무늬가 반복된다는 보고가 있었습니다. r2에서는 Adreno 840의 화면 버퍼 처리 방식을 바꿨습니다. 실기기에서 이 문제가 해결됐는지는 아직 확인되지 않았습니다.
-
-- Android에서 가져온 단일 평면 RGB 화면 버퍼에 메모리 배치 정보가 없으면, 일부 Qualcomm 핸들의 포맷과 압축 표시를 대조합니다. Mesa의 레이아웃 계산 함수로 일반 배치와 UBWC 압축 배치가 각각 필요로 하는 공간을 구합니다.
-- 압축 표시를 읽지 못해도 일반 배치만 들어갈 수 있는 경우에는 일반 배치를 선택합니다. 두 배치 모두 가능하고 근거가 부족하면 기존 경로를 유지합니다. 명시된 배치 정보와 전달받은 행 간격, 오프셋은 보존합니다.
-- 기존 r1 패치 17개와 GPU 등록 목록은 그대로입니다. DD-Turnip을 다시 가져오지 않았습니다. 다른 GPU 지원은 이번 변경 범위에 포함되지 않습니다.
-
-## 화면 확인
-
-v1.0.0으로 정상 출력된 장면을 r2로 같은 해상도와 설정에서 열어 보세요. 게임 데이터나 세이브를 지우지 마세요. 메뉴와 실제 플레이 화면이 모두 보이는지, 앱 재시작이나 화면 전환 뒤에도 유지되는지 확인하세요. 깨짐이 남으면 v1.0.0으로 돌아가세요.
-
-ADB가 연결된 환경에서는 문제가 나타난 직후 아래에서 환경에 맞는 명령으로 레이아웃 판정 로그만 확인할 수 있습니다. 이 명령은 로그를 삭제하지 않습니다.
-
-```sh
-# Windows
-adb logcat -d | findstr /C:"Radix/A840"
-
-# Linux or macOS
-adb logcat -d | grep -F 'Radix/A840'
-```
-
-관련 로그는 라이브러리를 불러온 뒤 최대 12줄입니다. 로그가 없으면 어떤 경로가 실행됐는지 확정할 수 없습니다.
-
-## Changes from v1.0.0
-
-- All 34 downstream inputs, imported helpers and the earlier DD-Turnip build recipe have been removed. See [NOTICE](NOTICE) for credits and provenance. The Android build starts from Mesa commit `378259423449d7b45f335ae4c6b4b7d10ba61549` (27.0.0-devel).
-- The [18 local patches](patches/series.json) include A840 pipeline allocations of 256 KiB, direct Mesa cache integration, reference-counted retained shader data for nested libraries, allocation failure handling, opt-in rendering diagnostics and a revision marker in Vulkan driverInfo.
-- The A840 budget path samples available RAM in 100 ms intervals and computes its advisory allowance for the system once at device initialization. The allowance defaults to one eighth of physical memory. Other GPUs follow upstream Mesa's budget calculation.
-- Shader records use a versioned format. First-run shader compilation can affect frame pacing. A complete linked shader cache hit on A840 skips materializing the retained IR.
-- The A850-inspired IR3 experiment and the seqresolve diagnostic were retired. Leave all optional tuning unset for baseline runs.
-
-## Compatibility changes
-
-The former downstream chip aliases, mapper and compressed-buffer changes, descriptor heap experiment, A830/A831 indexed draw workaround and A845/A850 rules are absent. This can affect game startup, textures or presentation even on an Adreno 840 device. The separate Radix r2 patch covers immediate, deferred and dedicated Android RGB imports. It leaves explicit modifiers alone. The zero, HAL format and flags prefix used by the heuristic is allocator-private and may differ on other firmware. It is an unverified hypothesis for the affected device. Actual game testing of r2 is pending. No claim is made for performance, thermals or full 8xx coverage.
-
-Use Android 11+ (API 30), an ARM64 process, a compatible KGSL kernel and an app that loads custom Android drivers via AdrenoTools or equivalent loader integration. Import the Android ZIP intact, select Radix v1.0.0-r2 and restart the app. Use the previous working driver if rendering fails.
-
-## Build offline
-
-The source tarball includes clean Mesa sources and both Expat wrap inputs. On Linux x86-64 use Android NDK r26d, Python 3.10+, Meson (tested with 1.13.1), Ninja, Mako, PyYAML, packaging, Git, pkg-config, binutils, flex, bison, m4, glslangValidator, host C and C++17 compilers, and host zlib headers. The extra native layout test uses Mesa's Freedreno tools build with no Vulkan driver enabled. lxml enables extra XML checks. Install these tools before going offline.
-
-```sh
-tar -xf Radix-v1.0.0-r2-credits-source.tar.xz
-cd Radix-v1.0.0-r2-credits
-export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
-BUILD_JOBS=4 bash build.sh
-```
-
-For a checkout without the sources directory, run `bash scripts/fetch.sh` once with Git and curl available. The fetch script downloads the pinned Mesa revision and Expat inputs. A source archive already has these files. `upstream.json` records the source tree digest, Mesa revision, NDK revision and target API. Preserve symlinks and executable bits when extracting on Linux.
-
-The output is `dist/Radix-v1.0.0-r2-Android.zip`. The download uses the filename `Radix-v1.0.0-r2-credits-Android.zip` to distinguish the new credits from the earlier package. The Vulkan library and driver version are identical. The build checks the input tree, wrap files, patch order and reversal, host-side tests, Android HAL symbol, imported library versions, 16 KiB ELF segment alignment and ZIP integrity. The ZIP contains a single ARM64 library, meta.json, BUILD.txt with patch digests, license texts and notices. To check a download place the ZIP and the source archive next to the supplied checksum file and run `sha256sum -c Radix-v1.0.0-r2-credits-SHA256SUMS.txt`.
-
-## Validation and limits
-
-`tests/test_display.py` compiles the import function and the original Mesa RGB fallback check on Linux. The test links Mesa's native FDL layout library and device tables. It exercises both 840 records using synthetic handles and sized temporary files. It checks pitch and offsets, small and ambiguous allocations, valid modifiers, invalid headers and unsupported formats. The test uses a model of an Android import. It cannot validate a phone's allocator, GPU execution or presentation.
-
-The log values `format-flags` and `footprint` identify the chosen heuristic. `platform` means an explicit modifier was preserved. `unknown` or `conflict` preserves Mesa's behavior. A size of zero in the log means that size was unavailable or the probe was unnecessary.
 
 ## License
 
