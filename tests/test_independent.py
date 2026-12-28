@@ -17,7 +17,10 @@ class IndependentBuild(unittest.TestCase):
         self.assertNotIn('a840-ir3-rules.patch', files)
         for name in files:
             raw = (ROOT / 'patches' / name).read_text()
-            if name == 'android-gralloc.patch':
+            if name == 'android-extension-names.patch':
+                self.assertEqual(patch_targets(name, raw),
+                                 {Path('src/vulkan/util/vk_extensions_gen.py'): False})
+            elif name == 'android-gralloc.patch':
                 paths = {line[6:] for line in raw.splitlines() if line.startswith('--- a/')}
                 self.assertEqual(paths, {f for f in ANDROID_FILES if f.endswith(('.c', '.h'))})
             else:
@@ -84,6 +87,25 @@ class IndependentBuild(unittest.TestCase):
             (root / 'real/test.c').touch()
             with self.assertRaises(ValueError):
                 patch_paths(diff, root)
+
+    def test_registry_boundary(self):
+        name = 'android-extension-names.patch'
+        key = 'src/vulkan/util/vk_extensions_gen.py'
+        text = (ROOT / 'patches' / name).read_text()
+        for data in (text.replace(key, 'src/vulkan/util/vk_extensions.py'),
+                     text.replace(key, 'src/vulkan/util/../util/vk_extensions_gen.py'),
+                     text.replace('a/' + key, 'a/src/freedreno/a.c', 1),
+                     text.replace('+++ b/' + key, '+++ b/src/freedreno/b.c')):
+            with self.assertRaises(ValueError):
+                patch_targets(name, data)
+        with self.assertRaises(ValueError):
+            patch_targets('other.patch', text)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / key).parent.mkdir(parents=True)
+            (root / key).symlink_to(root / 'missing')
+            with self.assertRaises(ValueError):
+                patch_paths(ROOT / 'patches' / name, root)
 
     def test_patch_targets(self):
         def patch(old='src/freedreno/a.c', new=None, extended='', header=None):

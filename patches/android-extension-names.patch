@@ -1,0 +1,20 @@
+diff --git a/src/vulkan/util/vk_extensions_gen.py b/src/vulkan/util/vk_extensions_gen.py
+--- a/src/vulkan/util/vk_extensions_gen.py
++++ b/src/vulkan/util/vk_extensions_gen.py
+@@ -90,7 +90,16 @@ const VkExtensionProperties vk_instance_extensions[VK_INSTANCE_EXTENSION_COUNT]
+ 
+ const VkExtensionProperties vk_device_extensions[VK_DEVICE_EXTENSION_COUNT] = {
+ %for ext in device_extensions:
++%if ext.name in ('VK_EXT_descriptor_heap', 'VK_KHR_shader_untyped_pointers'):
++#ifdef __ANDROID__
++   /* Unadvertised in Radix. Preserve the index used by Mesa's bit tables. */
++   {"", 0},
++#else
+    {"${ext.name}", ${ext.version}},
++#endif
++%else:
++   {"${ext.name}", ${ext.version}},
++%endif
+ %endfor
+ };
+ 

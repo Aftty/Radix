@@ -56,6 +56,10 @@ def verify(work, library):
     check(b"Adreno (TM) 840" in data and b"TU_A840_SYSMEM_FAST" in data, "A840 support missing")
     check((' / Radix ' + version).encode() in data, "Driver version mismatch")
     verify_layout(data)
+    check(all(opt in data for opt in (b'TU_CS_RECLAIM', b'TU_SSBO_OFFSET_WRAP')),
+          "Compatibility options missing")
+    check(b'VK_KHR_shader_untyped_pointers' not in data and b'VK_EXT_descriptor_heap' not in data,
+          "Unsupported extension name in Android driver")
     table = subprocess.check_output(["readelf", "-W", "--dyn-syms", library], text=True)
     check(re.search(r"OBJECT\s+GLOBAL\s+DEFAULT\s+[0-9]+\s+HMI$", table, re.M),
           "Missing Android HAL module entry point")

@@ -83,6 +83,9 @@ ANDROID_FILES = {
 }
 
 
+REGISTRY_GENERATOR = 'src/vulkan/util/vk_extensions_gen.py'
+
+
 def patch_targets(name, data):
     """Accept regular text patches. New files are confined to Freedreno."""
     def refuse(why):
@@ -102,7 +105,8 @@ def patch_targets(name, data):
         freedreno = len(path.parts) > 2 and path.parts[:2] == ('src', 'freedreno')
         if (path in targets or path.as_posix() != key or path.is_absolute() or
                 any(part.startswith('.') for part in path.parts) or
-                not (freedreno or key in ANDROID_FILES)):
+                not (freedreno or key in ANDROID_FILES or
+                     (name == 'android-extension-names.patch' and key == REGISTRY_GENERATOR))):
             refuse('Unexpected or duplicate path ' + key)
 
         extended, marker, hunks = body.partition('\n@@ ')
