@@ -13,8 +13,11 @@ def generate(mesa):
         start = source.index("\n" + name + "(") + 1
         return source[start:source.index("\n}", start) + 2]
 
+    cs = (mesa / 'src/freedreno/vulkan/tu_cs.cc').read_text()
+    reset = cs[cs.index('#define TU_CS_RECLAIM_RESETS'):cs.index('\n}', cs.index('\ntu_cs_reset_bos(')) + 2]
     code = Path(__file__).with_name("memory.cc.in").read_text()
-    return (code.replace("// RESERVE", function("radix_init_budget"))
+    return (code.replace("// RESET_BOS", reset)
+            .replace("// RESERVE", function("radix_init_budget"))
             .replace("// BUDGET", function("vk_physical_device_heap_budget", vk))
             .replace("// AVAILABLE", function("radix_available_bytes"))
             .replace("// QUERY", function("tu_get_budget_memory"))

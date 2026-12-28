@@ -173,7 +173,59 @@ void test_heap(bool lazy, VkResult expected) {
    assert(gpu.used == initial && finishes == !fail_create);
 }
 
+// The autotune fence CS starts at five dwords. Exercise the real reset
+// calculation separately from the forced-SYSMEM command stream tests.
+namespace reclaim {
+#define TU_RMV(...) ((void)0)
+#define MAX2(a, b) std::max(a, b)
+struct tu_device { bool cs_reclaim; };
+struct tu_cs { tu_device *device; uint32_t initial_bo_size, next_bo_size; };
+struct tu_bo { uint32_t *map; uint64_t size; };
+struct tu_bo_array { tu_bo **bos; uint32_t bo_count, peak, resets; uint32_t *start; };
+static uint64_t os_page_size;
+static unsigned freed;
+static void tu_bo_finish(tu_device *, tu_bo *) { ++freed; }
+static uint64_t align64(uint64_t n, uint64_t a) { return DIV_ROUND_UP(n, a) * a; }
+static uint32_t util_next_power_of_two(uint32_t x) {
+   uint32_t n = 1;
+   while (n < x) n *= 2;
+   return n;
+}
+// RESET_BOS
+
+void test() {
+   uint32_t data[16384]{};
+   tu_device device{true};
+   for (unsigned page : {4096, 16384}) {
+      os_page_size = page;
+      for (bool enabled : {false, true}) {
+         device.cs_reclaim = enabled;
+         tu_cs cs{&device, 5, 5};
+         tu_bo bo{data, page};
+         tu_bo *ptr = &bo;
+         tu_bo_array bos{&ptr, 1};
+         freed = 0;
+         unsigned first32 = 0;
+         for (int i = 1; i <= 1600; ++i) {
+            tu_cs_reset_bos(&cs, &bos, data + 5, true, false);
+            if (i == 32) first32 = freed;
+            if (!bos.bo_count) bos.bo_count = 1; // model replacement
+         }
+         fprintf(stderr, "page=%u reclaim=%d releases at 32/1600: %u/%u\n",
+                 page, enabled, first32, freed);
+         assert(first32 == 0 && freed == 0);
+         bo.size = 4 * page;
+         for (int i = 1; i <= 16; ++i) {
+            tu_cs_reset_bos(&cs, &bos, data + 5, true, false);
+            assert(freed == unsigned(enabled && i == 16));
+         }
+      }
+   }
+}
+} // namespace reclaim
+
 int main() {
+   reclaim::test();
    test_budget();
    for (bool lazy : {false, true}) {
       test_heap(lazy, VK_SUCCESS);
