@@ -1,15 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -59,6 +59,7 @@
- #endif
- 
- #ifdef VK_USE_PLATFORM_ANDROID_KHR
-+#include <sys/stat.h>
- #include <vndk/hardware_buffer.h>
- #endif
- 
-@@ -3925,10 +3926,14 @@ tu_AllocateMemory(VkDevice _device,
+@@ -3925,10 +3925,15 @@ tu_AllocateMemory(VkDevice _device,
     } else if (mem->vk.ahardware_buffer) {
  #ifdef VK_USE_PLATFORM_ANDROID_KHR
        const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
@@ -17,12 +9,13 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 -      size_t size = lseek(handle->data[0], 0, SEEK_END);
 -      result = tu_bo_init_dmabuf(device, &mem->bo, size, alignment, alloc_flags,
 -                                 handle->data[0]);
-+      struct stat st;
-+      if (!handle || handle->version != sizeof(*handle) || handle->numFds < 1 ||
-+          fstat(handle->data[0], &st) || st.st_size <= 0) {
++      const VkDeviceSize size =
++         handle && handle->version == sizeof(*handle) && handle->numFds > 0 ?
++         vk_android_dma_buf_size(handle->data[0]) : 0;
++      if (!size) {
 +         result = VK_ERROR_INVALID_EXTERNAL_HANDLE;
 +      } else {
-+         result = tu_bo_init_dmabuf(device, &mem->bo, st.st_size, alignment,
++         result = tu_bo_init_dmabuf(device, &mem->bo, size, alignment,
 +                                    alloc_flags, handle->data[0]);
 +      }
  #else
