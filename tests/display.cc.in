@@ -440,7 +440,24 @@ int main()
       planes = 1;
       ci.format = VK_FORMAT_D32_SFLOAT; expect(unknown, 2);
       ci.format = VK_FORMAT_R8G8B8A8_UNORM;
-      anb.format = HAL_PIXEL_FORMAT_BGRA_8888; expect(unknown, 2);
+      // Swapping R and B must not bypass the single-RGB range and header
+      // checks. A known incompatible format cannot become valid via a modifier.
+      anb.format = HAL_PIXEL_FORMAT_BGRA_8888;
+      words[0] = 0x676d736d; words[1] = 1 << 27;
+      handle->numInts = 2;
+      reject();
+      handle->numInts = 3; words[0] = 0;
+      reject(2);
+      reject(0, linear);
+      reject(0, ubwc);
+      ci.format = VK_FORMAT_B8G8R8A8_UNORM;
+      for (int hal : {HAL_PIXEL_FORMAT_RGBA_8888, HAL_PIXEL_FORMAT_RGBX_8888}) {
+         anb.format = hal;
+         reject(2);
+         reject(0, linear);
+         reject(0, ubwc);
+      }
+      ci.format = VK_FORMAT_R8G8B8A8_UNORM;
       anb.format = HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED; expect(unknown, 2);
       anb.format = HAL_PIXEL_FORMAT_RGBA_8888;
       ci.arrayLayers = 2; expect(unknown, 2); ci.arrayLayers = 1;
