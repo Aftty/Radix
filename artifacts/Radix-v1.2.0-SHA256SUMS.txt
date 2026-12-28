@@ -1,0 +1,2 @@
+db42c6e3dbfa594d094d4d3dfc1026beefb888ba19f0a0dc1b4ff671cd2d7cdb  Radix-v1.2.0-Android.zip
+66d9886e0610ec66bd73a3de307e36752923e322dd70cf384f65d6f0bc23d788  Radix-v1.2.0-source.tar.xz
