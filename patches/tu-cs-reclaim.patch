@@ -44,7 +44,7 @@ diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
     cs->name = name;
  }
  
-@@ -541,13 +541,66 @@ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size)
+@@ -541,13 +541,68 @@ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size)
     return VK_SUCCESS;
  }
  
@@ -87,7 +87,9 @@ diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
 +      return;
 +
 +   /* The kernel may round small BOs up to its page size. */
-+   if (size > 2 * cs->initial_bo_size && bos->peak <= size / 4) {
++   const uint64_t initial =
++      align64(uint64_t(cs->initial_bo_size) * sizeof(uint32_t), os_page_size);
++   if (bo->size > 2 * initial && bos->peak <= size / 4) {
 +      TU_RMV(resource_destroy, cs->device, bo);
 +      tu_bo_finish(cs->device, bo);
 +      bos->bo_count = 0;
@@ -112,7 +114,7 @@ diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
     cs->status = VK_SUCCESS;
  
     if (cs->mode == TU_CS_MODE_EXTERNAL) {
-@@ -557,31 +610,21 @@ tu_cs_reset(struct tu_cs *cs)
+@@ -557,31 +612,21 @@ tu_cs_reset(struct tu_cs *cs)
        return;
     }
  
