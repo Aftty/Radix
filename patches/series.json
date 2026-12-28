@@ -208,5 +208,12 @@
       "android"
     ],
     "summary": "Keep the compiled slot map on GPL links and separate compact mappings in the shader cache"
+  },
+  {
+    "file": "tu-library-allocation.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Stop before recording any graphics library after CS allocation failure and release failed pipeline objects"
   }
 ]
