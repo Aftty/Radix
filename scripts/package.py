@@ -56,7 +56,8 @@ def verify(work, library):
     check(b"Adreno (TM) 840" in data and b"TU_A840_SYSMEM_FAST" in data, "A840 support missing")
     check((' / Radix ' + version).encode() in data, "Driver version mismatch")
     verify_layout(data)
-    check(all(opt in data for opt in (b'TU_CS_RECLAIM', b'TU_SSBO_OFFSET_WRAP')),
+    check(all(opt in data for opt in (b'TU_CS_RECLAIM', b'TU_SSBO_OFFSET_WRAP',
+                                     b'TU_A840_BATCH_BINDINGS')),
           "Compatibility options missing")
     check(b'VK_KHR_shader_untyped_pointers' not in data and b'VK_EXT_descriptor_heap' not in data,
           "Unsupported extension name in Android driver")
@@ -110,8 +111,8 @@ def main(work, out, dest):
     thanks = credits.decode("utf-8").partition("\n")[0].strip()
     check(thanks, "Missing credit line")
     metadata = dict(schemaVersion=1, name=name, author="Aftty", vendor="Mesa",
-                    description=f"Local Adreno 8xx integration test (Turnip, ARM64/KGSL). {thanks}",
-                    packageVersion="7", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
+                    description=f"Adreno 840 binding test (Turnip, ARM64/KGSL). {thanks}",
+                    packageVersion="8", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
     files = {
         LIB: verify(work, out / LIB),
         "meta.json": (json.dumps(metadata, indent=2) + "\n").encode(),

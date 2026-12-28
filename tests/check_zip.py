@@ -26,11 +26,13 @@ def verify_zip():
         data = archive.read(LIB)
         verify_elf(data)
         verify_layout(data)
+        check(b'TU_A840_BATCH_BINDINGS' in data, 'Missing A840 batching control')
         meta = json.loads(archive.read('meta.json'))
         build = json.loads(archive.read('BUILD.txt'))
         check(build['version'] == meta['driverVersion'] == version and
               meta['name'] == 'Radix v' + version and (' / Radix ' + version).encode() in data,
               'Inconsistent driverInfo, build or loader version')
+        check(meta['packageVersion'] == '8', 'Unexpected loader package revision')
         check(meta['libraryName'] == LIB and meta['minApi'] == pins['api'] == 30 and
               build['upstream'] == pins, 'Unexpected build or ABI')
         check(build['patches'] == {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
