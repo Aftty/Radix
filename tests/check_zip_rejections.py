@@ -17,8 +17,13 @@ class ReleaseZip(unittest.TestCase):
             files = {name: archive.read(name) for name in archive.namelist()}
         info = (' / Radix ' + version + '\0').encode()
         build = json.loads(files['BUILD.txt'])
+        missing = dict(build)
+        missing.pop('glslang', None)
+        wrong = dict(build, glslang='16.7.0')
         build['patches'] = dict(reversed(list(build['patches'].items())))
         changes = [
+            ('BUILD.txt', json.dumps(missing).encode(), 'Missing glslang'),
+            ('BUILD.txt', json.dumps(wrong).encode(), 'Wrong glslang'),
             ('BUILD.txt', json.dumps(build).encode(), 'patch order'),
             (LIB, files[LIB].replace(info, info[:-1] + b'X'), 'Driver version'),
             (LIB, files[LIB].replace(b'\0HMI\0', b'\0XXX\0'), 'HAL module'),
