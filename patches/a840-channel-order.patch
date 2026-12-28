@@ -1,19 +1,28 @@
 diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
-@@ -1263,6 +1263,16 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
+@@ -1263,6 +1263,25 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
     const char *name = fd_dev_name(&phys->dev_id);
     const bool a840 = name && !strcmp(name, "Adreno (TM) 840");
     const bool rgb = a840 && radix_rgb(ci, hal);
-+   /* A known channel-order conflict cannot be repaired by a modifier.
-+    * Do not let it reach gralloc's permissive legacy gmsm path. Leave
-+    * opaque HAL formats and images outside the RGB policy alone.
++   /* Equal bytes per pixel do not imply the same channel order or bit
++    * widths. Reject known RGB conflicts before legacy gralloc can infer
++    * a modifier. Preserve opaque formats and images outside this policy.
 +    */
-+   if (a840 && !rgb &&
-+       ((hal == HAL_PIXEL_FORMAT_BGRA_8888 && radix_rgb(ci, HAL_PIXEL_FORMAT_RGBA_8888)) ||
-+        ((hal == HAL_PIXEL_FORMAT_RGBA_8888 || hal == HAL_PIXEL_FORMAT_RGBX_8888) &&
-+         radix_rgb(ci, HAL_PIXEL_FORMAT_BGRA_8888))))
-+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++   if (a840 && !rgb) {
++      constexpr int formats[] = {
++         HAL_PIXEL_FORMAT_RGBA_8888, HAL_PIXEL_FORMAT_RGBX_8888,
++         HAL_PIXEL_FORMAT_BGRA_8888, HAL_PIXEL_FORMAT_RGBA_1010102,
++         HAL_PIXEL_FORMAT_RGB_565, HAL_PIXEL_FORMAT_RGBA_FP16,
++      };
++      bool known_hal = false, known_image = false;
++      for (int format : formats) {
++         known_hal |= hal == format;
++         known_image |= radix_rgb(ci, format);
++      }
++      if (known_hal && known_image)
++         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++   }
 +
     if (rgb && (!handle || handle->numFds > 3))
        return VK_ERROR_INVALID_EXTERNAL_HANDLE;

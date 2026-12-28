@@ -228,7 +228,7 @@
     "targets": [
       "android"
     ],
-    "summary": "Reject conflicting RGBA and BGRA A840 single-plane imports before legacy gralloc can infer a modifier"
+    "summary": "Reject conflicting channel orders and bit widths in known A840 single-plane RGB imports before legacy gralloc can infer a modifier"
   },
   {
     "file": "android-extension-names.patch",
