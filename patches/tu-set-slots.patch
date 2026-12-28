@@ -1,0 +1,651 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -4708,6 +4708,7 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
+       cmd_buffer->descriptors[i].push_set.base.type = VK_OBJECT_TYPE_DESCRIPTOR_SET;
+       cmd_buffer->descriptors[i].max_sets_bound = 0;
+       cmd_buffer->descriptors[i].max_dynamic_offset_size = 0;
++      cmd_buffer->descriptors[i].slots = (struct tu_set_slots) {};
+    }
+ 
+    util_dynarray_foreach (&cmd_buffer->msrtss_color_temporaries,
+@@ -5072,6 +5073,43 @@ tu_CmdBindIndexBuffer2KHR(VkCommandBuffer commandBuffer,
+ }
+ TU_GENX(tu_CmdBindIndexBuffer2KHR);
+ 
++static bool
++tu_uses_reserved_set(const struct tu_descriptor_state *state)
++{
++   return state->max_dynamic_offset_size &&
++          (!state->slots.compact || state->slots.has_dynamic);
++}
++
++/* Order the bound sets by the hardware slots which the bound pipeline uses.
++ * Returns the number of slots, without the reserved one.
++ */
++static unsigned
++tu_get_set_slots(const struct tu_physical_device *pdev,
++                 const struct tu_descriptor_state *state,
++                 uint64_t *iova)
++{
++   unsigned count;
++
++   memset(iova, 0, MAX_SETS * sizeof(*iova));
++   if (state->slots.compact) {
++      count = state->slots.num_slots;
++      for (unsigned i = 0; i < state->max_sets_bound; i++) {
++         if (state->slots.slot[i] != TU_NO_SET_SLOT)
++            iova[state->slots.slot[i]] = state->set_iova[i];
++      }
++   } else {
++      count = MIN2(state->max_sets_bound, pdev->info->props.max_sets);
++      memcpy(iova, state->set_iova, count * sizeof(*iova));
++   }
++
++   if (tu_uses_reserved_set(state)) {
++      assert(pdev->reserved_set_idx >= 0); /* reserved set must be bound */
++      iova[pdev->reserved_set_idx] = state->dynamic_iova;
++   }
++
++   return count;
++}
++
+ template <chip CHIP>
+ static void
+ tu6_emit_descriptor_sets(struct tu_cmd_buffer *cmd,
+@@ -5081,25 +5119,27 @@ tu6_emit_descriptor_sets(struct tu_cmd_buffer *cmd,
+       tu_get_descriptors_state(cmd, bind_point);
+    uint32_t sp_bindless_base_reg, hlsq_bindless_base_reg;
+    struct tu_cs *cs, state_cs;
++   uint64_t iova[MAX_SETS];
++   const unsigned num_slots =
++      tu_get_set_slots(cmd->device->physical_device, descriptors_state, iova);
++   const bool uses_reserved_set = tu_uses_reserved_set(descriptors_state);
+ 
+    if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+       sp_bindless_base_reg = __SP_GFX_BINDLESS_BASE_DESCRIPTOR<CHIP>(0, {}).reg;
+       hlsq_bindless_base_reg = REG_A6XX_HLSQ_BINDLESS_BASE(0);
+ 
+-      unsigned bindless_pkt_size = descriptors_state->max_sets_bound ?
+-         1 + 2 * descriptors_state->max_sets_bound :
+-         0;
++      unsigned bindless_pkt_size = num_slots ? 1 + 2 * num_slots : 0;
+ 
+       if (CHIP == A6XX) {
+          cmd->state.desc_sets =
+             tu_cs_draw_state(&cmd->sub_cs, &state_cs,
+                              2 + 2 * bindless_pkt_size +
+-                             (descriptors_state->max_dynamic_offset_size ? 6 : 0));
++                             (uses_reserved_set ? 6 : 0));
+       } else {
+          cmd->state.desc_sets =
+             tu_cs_draw_state(&cmd->sub_cs, &state_cs,
+                              2 + bindless_pkt_size +
+-                             (descriptors_state->max_dynamic_offset_size ? 3 : 0));
++                             (uses_reserved_set ? 3 : 0));
+       }
+       cs = &state_cs;
+    } else {
+@@ -5111,27 +5151,26 @@ tu6_emit_descriptor_sets(struct tu_cmd_buffer *cmd,
+       cs = &cmd->cs;
+    }
+ 
+-   if (descriptors_state->max_sets_bound > 0) {
+-      tu_cs_emit_pkt4(cs, sp_bindless_base_reg, 2 * descriptors_state->max_sets_bound);
+-      tu_cs_emit_array(cs, reinterpret_cast<const uint32_t*>(descriptors_state->set_iova),
+-                       2 * descriptors_state->max_sets_bound);
++   if (num_slots > 0) {
++      tu_cs_emit_pkt4(cs, sp_bindless_base_reg, 2 * num_slots);
++      tu_cs_emit_array(cs, reinterpret_cast<const uint32_t*>(iova),
++                       2 * num_slots);
+       if (CHIP == A6XX) {
+-         tu_cs_emit_pkt4(cs, hlsq_bindless_base_reg, 2 * descriptors_state->max_sets_bound);
+-         tu_cs_emit_array(cs, reinterpret_cast<const uint32_t*>(descriptors_state->set_iova),
+-                          2 * descriptors_state->max_sets_bound);
++         tu_cs_emit_pkt4(cs, hlsq_bindless_base_reg, 2 * num_slots);
++         tu_cs_emit_array(cs, reinterpret_cast<const uint32_t*>(iova),
++                          2 * num_slots);
+       }
+    }
+ 
+    /* Dynamic descriptors get the reserved descriptor set. */
+-   if (descriptors_state->max_dynamic_offset_size) {
++   if (uses_reserved_set) {
+       int reserved_set_idx = cmd->device->physical_device->reserved_set_idx;
+-      assert(reserved_set_idx >= 0); /* reserved set must be bound */
+ 
+       tu_cs_emit_pkt4(cs, sp_bindless_base_reg + reserved_set_idx * 2, 2);
+-      tu_cs_emit_qw(cs, descriptors_state->set_iova[reserved_set_idx]);
++      tu_cs_emit_qw(cs, iova[reserved_set_idx]);
+       if (CHIP == A6XX) {
+          tu_cs_emit_pkt4(cs, hlsq_bindless_base_reg + reserved_set_idx * 2, 2);
+-         tu_cs_emit_qw(cs, descriptors_state->set_iova[reserved_set_idx]);
++         tu_cs_emit_qw(cs, iova[reserved_set_idx]);
+       }
+    }
+ 
+@@ -5152,6 +5191,25 @@ tu6_emit_descriptor_sets(struct tu_cmd_buffer *cmd,
+    }
+ }
+ 
++static void
++tu_dirty_desc_sets(struct tu_cmd_buffer *cmd,
++                   VkPipelineBindPoint pipelineBindPoint);
++
++/* The bound sets don't change with the pipeline, but their slots may. */
++static void
++tu_set_pipeline_slots(struct tu_cmd_buffer *cmd,
++                      const struct tu_pipeline *pipeline,
++                      VkPipelineBindPoint bind_point)
++{
++   struct tu_descriptor_state *state = tu_get_descriptors_state(cmd, bind_point);
++
++   if (!state->slots.compact && !pipeline->set_slots.compact)
++      return;
++
++   state->slots = pipeline->set_slots;
++   tu_dirty_desc_sets(cmd, bind_point);
++}
++
+ /* We lazily emit the draw state for desciptor sets at draw time, so that we can
+  * batch together multiple tu_CmdBindDescriptorSets() calls.  ANGLE and zink
+  * will often emit multiple bind calls in a draw.
+@@ -5306,7 +5364,6 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
+ 
+       /* allocate and fill out dynamic descriptor set */
+       struct tu_cs_memory dynamic_desc_set;
+-      int reserved_set_idx = cmd->device->physical_device->reserved_set_idx;
+       VkResult result =
+          tu_cs_alloc(&cmd->sub_cs,
+                      descriptors_state->max_dynamic_offset_size /
+@@ -5319,8 +5376,7 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
+ 
+       memcpy(dynamic_desc_set.map, descriptors_state->dynamic_descriptors,
+              descriptors_state->max_dynamic_offset_size);
+-      assert(reserved_set_idx >= 0); /* reserved set must be bound */
+-      descriptors_state->set_iova[reserved_set_idx] = dynamic_desc_set.iova | BINDLESS_DESCRIPTOR_64B;
++      descriptors_state->dynamic_iova = dynamic_desc_set.iova | BINDLESS_DESCRIPTOR_64B;
+    }
+ 
+    tu_dirty_desc_sets(cmd, bind_point);
+@@ -5943,6 +5999,7 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+       tu_cs_emit_state_ib(&cmd->cs,
+                           pipeline->shaders[MESA_SHADER_COMPUTE]->state);
+       cmd->state.compute_load_state = pipeline->load_state;
++      tu_set_pipeline_slots(cmd, pipeline, VK_PIPELINE_BIND_POINT_COMPUTE);
+       return;
+    }
+ 
+@@ -5951,6 +6008,7 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+    struct tu_graphics_pipeline *gfx_pipeline = tu_pipeline_to_graphics(pipeline);
+    cmd->state.dirty |= TU_CMD_DIRTY_DESC_SETS | TU_CMD_DIRTY_SHADER_CONSTS |
+                        TU_CMD_DIRTY_VS_PARAMS | TU_CMD_DIRTY_PROGRAM;
++   tu_set_pipeline_slots(cmd, pipeline, VK_PIPELINE_BIND_POINT_GRAPHICS);
+ 
+    tu_bind_vs(cmd, pipeline->shaders[MESA_SHADER_VERTEX]);
+    tu_bind_tcs(cmd, pipeline->shaders[MESA_SHADER_TESS_CTRL]);
+@@ -8330,14 +8388,16 @@ tu6_const_size(struct tu_cmd_buffer *cmd,
+ }
+ 
+ static void
+-fill_bindless_base_addresses(const struct tu_const_state *const_state,
++fill_bindless_base_addresses(const struct tu_physical_device *pdev,
++                             const struct tu_const_state *const_state,
+                              struct tu_descriptor_state *descriptors,
+                              uint64_t *addresses)
+ {
+    assert(const_state->num_bindless_base_addresses <= MAX_SETS);
+ 
++   tu_get_set_slots(pdev, descriptors, addresses);
+    for (unsigned i = 0; i < const_state->num_bindless_base_addresses; i++)
+-      addresses[i] = descriptors->set_iova[i] & ~0x3f;
++      addresses[i] &= ~0x3f;
+ }
+ 
+ static void
+@@ -8348,7 +8408,8 @@ tu6_emit_bindless_base_addresses(struct tu_cs *cs,
+                                  struct tu_descriptor_state *descriptors)
+ {
+    uint64_t addresses[MAX_SETS] = {0};
+-   fill_bindless_base_addresses(const_state, descriptors, addresses);
++   fill_bindless_base_addresses(cs->device->physical_device, const_state,
++                                descriptors, addresses);
+ 
+    uint32_t offset =
+       ir_const_state->allocs.consts[IR3_CONST_ALLOC_BINDLESS_BASE_ADDRS]
+@@ -8383,7 +8444,8 @@ tu7_emit_bindless_base_addresses(struct tu_cs *cs,
+    if (ubo_offset < 0)
+       return;
+ 
+-   fill_bindless_base_addresses(const_state, descriptors, addresses);
++   fill_bindless_base_addresses(cs->device->physical_device, const_state,
++                                descriptors, addresses);
+ 
+    /* A7XX TODO: Emit data via sub_cs instead of NOP */
+    uint64_t iova = tu_cs_emit_data_nop(
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -53,12 +53,18 @@ enum tu_draw_state_group_id
+ 
+ struct tu_descriptor_state
+ {
+-   struct tu_descriptor_set *sets[MAX_SETS];
++   struct tu_descriptor_set *sets[TU_MAX_LAYOUT_SETS];
+    struct tu_descriptor_set push_set;
+    uint32_t dynamic_descriptors[MAX_DYNAMIC_BUFFERS_SIZE];
+-   uint64_t set_iova[MAX_SETS];
++   /* Indexed by the API set number. */
++   uint64_t set_iova[TU_MAX_LAYOUT_SETS];
++   /* Bound to the reserved slot. */
++   uint64_t dynamic_iova;
+    uint32_t max_sets_bound;
+    uint32_t max_dynamic_offset_size;
++
++   /* Slots of the bound pipeline. */
++   struct tu_set_slots slots;
+ };
+ 
+ enum tu_cmd_dirty_bits
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
+--- a/src/freedreno/vulkan/tu_descriptor_set.cc
++++ b/src/freedreno/vulkan/tu_descriptor_set.cc
+@@ -543,19 +543,62 @@ blake3_update_descriptor_set_layout(blake3_hasher *ctx,
+  * just multiple descriptor set layouts pasted together.
+  */
+ 
+-void
+-tu_pipeline_layout_init(struct tu_pipeline_layout *layout)
++/* Layouts within the limit use the set number as the slot. Beyond it, skip the
++ * sets without descriptors in descriptor set memory. Libraries with
++ * independent sets and NULL set layouts don't tell which sets are empty.
++ */
++static bool
++tu_pipeline_layout_init_slots(const struct tu_physical_device *pdev,
++                              struct tu_pipeline_layout *layout)
+ {
++   struct tu_set_slots *slots = &layout->slots;
++
++   *slots = (struct tu_set_slots) {};
++   if (layout->num_sets <= pdev->usable_sets)
++      return true;
++   if (layout->num_sets > TU_MAX_LAYOUT_SETS || layout->independent_sets)
++      return false;
++
++   slots->compact = true;
++   memset(slots->slot, TU_NO_SET_SLOT, sizeof(slots->slot));
++   for (unsigned s = 0; s < layout->num_sets; s++) {
++      const struct tu_descriptor_set_layout *set_layout = layout->set[s].layout;
++      if (!set_layout)
++         return false;
++      slots->has_dynamic |= set_layout->dynamic_offset_size > 0;
++      if (set_layout->size > 0)
++         slots->slot[s] = slots->num_slots++;
++   }
++
++   if (slots->has_dynamic)
++      return pdev->reserved_set_idx >= 0 && slots->num_slots <= pdev->usable_sets;
++   return slots->num_slots <= pdev->info->props.max_sets;
++}
++
++/* Returns false if the descriptor sets don't fit in the hardware slots. */
++bool
++tu_pipeline_layout_init(const struct tu_physical_device *pdev,
++                        struct tu_pipeline_layout *layout)
++{
++   if (!tu_pipeline_layout_init_slots(pdev, layout))
++      return false;
++
+    blake3_hasher ctx;
+    _mesa_blake3_init(&ctx);
+    for (unsigned s = 0; s < layout->num_sets; s++) {
+-      if (layout->set[s].layout)
++      /* The compiled shader contains set numbers and slots, so the position
++       * of each set is part of the key.
++       */
++      const bool present = layout->set[s].layout;
++      _mesa_blake3_update(&ctx, &present, sizeof(present));
++      if (present)
+          blake3_update_descriptor_set_layout(&ctx, layout->set[s].layout);
+    }
+    _mesa_blake3_update(&ctx, &layout->num_sets, sizeof(layout->num_sets));
+    _mesa_blake3_update(&ctx, &layout->push_constant_size,
+                      sizeof(layout->push_constant_size));
+    _mesa_blake3_final(&ctx, layout->blake3);
++   return true;
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+@@ -570,6 +613,11 @@ tu_CreatePipelineLayout(VkDevice _device,
+    assert(pCreateInfo->sType ==
+           VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+ 
++   if (pCreateInfo->setLayoutCount > TU_MAX_LAYOUT_SETS)
++      return vk_errorf(device, VK_ERROR_UNKNOWN,
++                       "%u descriptor sets are not supported",
++                       pCreateInfo->setLayoutCount);
++
+    layout = static_cast<struct tu_pipeline_layout *>(vk_object_alloc(
+       &device->vk, pAllocator, sizeof(*layout),
+       VK_OBJECT_TYPE_PIPELINE_LAYOUT));
+@@ -581,11 +629,10 @@ tu_CreatePipelineLayout(VkDevice _device,
+       VK_FROM_HANDLE(tu_descriptor_set_layout, set_layout,
+                      pCreateInfo->pSetLayouts[set]);
+ 
+-      assert(set < device->physical_device->usable_sets);
+       layout->set[set].layout = set_layout;
+-      if (set_layout)
+-         vk_descriptor_set_layout_ref(&set_layout->vk);
+    }
++   layout->independent_sets =
++      pCreateInfo->flags & VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT;
+ 
+    layout->push_constant_size = 0;
+ 
+@@ -597,7 +644,17 @@ tu_CreatePipelineLayout(VkDevice _device,
+ 
+    layout->push_constant_size = align(layout->push_constant_size, 16);
+ 
+-   tu_pipeline_layout_init(layout);
++   if (!tu_pipeline_layout_init(device->physical_device, layout)) {
++      vk_object_free(&device->vk, pAllocator, layout);
++      return vk_errorf(device, VK_ERROR_UNKNOWN,
++                       "%u descriptor sets don't fit in the hardware slots",
++                       pCreateInfo->setLayoutCount);
++   }
++
++   for (uint32_t set = 0; set < layout->num_sets; set++) {
++      if (layout->set[set].layout)
++         vk_descriptor_set_layout_ref(&layout->set[set].layout->vk);
++   }
+ 
+    *pPipelineLayout = tu_pipeline_layout_to_handle(layout);
+ 
+@@ -1643,7 +1700,7 @@ tu_CreateDescriptorUpdateTemplate(
+       /* descriptorSetLayout should be ignored for push descriptors
+        * and instead it refers to pipelineLayout and set.
+        */
+-      assert(pCreateInfo->set < device->physical_device->usable_sets);
++      assert(pCreateInfo->set < pipeline_layout->num_sets);
+       set_layout = pipeline_layout->set[pCreateInfo->set].layout;
+    } else {
+       VK_FROM_HANDLE(tu_descriptor_set_layout, _set_layout,
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.h b/src/freedreno/vulkan/tu_descriptor_set.h
+--- a/src/freedreno/vulkan/tu_descriptor_set.h
++++ b/src/freedreno/vulkan/tu_descriptor_set.h
+@@ -20,6 +20,34 @@
+  */
+ #define MAX_SETS 8
+ 
++/* Set numbers which a pipeline layout may use. This is not a limit exposed to
++ * applications. A layout with more sets than maxBoundDescriptorSets is only
++ * accepted when the sets that contain descriptors fit in the hardware slots.
++ */
++#define TU_MAX_LAYOUT_SETS 16
++
++#define TU_NO_SET_SLOT 0xff
++
++/* Hardware slot of each descriptor set of a pipeline layout. Everything but
++ * the code which addresses the hardware uses the API set number.
++ */
++struct tu_set_slots
++{
++   /* False for each layout within maxBoundDescriptorSets. The slot is the API
++    * set number then and the rest of the struct is unused.
++    */
++   bool compact;
++   bool has_dynamic;
++   uint8_t num_slots;
++   uint8_t slot[TU_MAX_LAYOUT_SETS];
++};
++
++static inline unsigned
++tu_set_slot(const struct tu_set_slots *slots, unsigned set)
++{
++   return slots->compact ? slots->slot[set] : set;
++}
++
+ /* I have no idea what the maximum size is, but the hardware supports very
+  * large numbers of descriptors (at least 2^16). This limit is based on
+  * CP_LOAD_STATE6, which has a 28-bit field for the DWORD offset, so that
+@@ -108,9 +136,11 @@ struct tu_pipeline_layout
+    {
+       struct tu_descriptor_set_layout *layout;
+       uint32_t size;
+-   } set[MAX_SETS];
++   } set[TU_MAX_LAYOUT_SETS];
+ 
+    uint32_t num_sets;
++   bool independent_sets;
++   struct tu_set_slots slots;
+    uint32_t push_constant_size;
+ 
+    unsigned char blake3[BLAKE3_KEY_LEN];
+@@ -118,7 +148,8 @@ struct tu_pipeline_layout
+ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_pipeline_layout, base, VkPipelineLayout,
+                                VK_OBJECT_TYPE_PIPELINE_LAYOUT)
+ 
+-void tu_pipeline_layout_init(struct tu_pipeline_layout *layout);
++bool tu_pipeline_layout_init(const struct tu_physical_device *pdev,
++                             struct tu_pipeline_layout *layout);
+ 
+ struct tu_descriptor_set
+ {
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -157,7 +157,7 @@ tu6_emit_load_state(struct tu_device *device,
+       struct tu_descriptor_set_layout *set_layout = layout->set[i].layout;
+       for (unsigned j = 0; j < set_layout->binding_count; j++) {
+          struct tu_descriptor_set_binding_layout *binding = &set_layout->binding[j];
+-         unsigned base = i;
++         unsigned base = tu_set_slot(&layout->slots, i);
+          unsigned offset = binding->offset / 4;
+          /* Note: amber sets VK_SHADER_STAGE_ALL for its descriptor layout, and
+           * zink has descriptors for each stage in the push layout even if some
+@@ -2378,7 +2378,7 @@ tu_pipeline_builder_parse_libraries(struct tu_pipeline_builder *builder,
+    }
+ }
+ 
+-static void
++static VkResult
+ tu_pipeline_builder_parse_layout(struct tu_pipeline_builder *builder,
+                                  struct tu_pipeline *pipeline)
+ {
+@@ -2396,20 +2396,28 @@ tu_pipeline_builder_parse_layout(struct tu_pipeline_builder *builder,
+          struct tu_graphics_lib_pipeline *library = builder->libraries[i];
+          builder->layout.num_sets = MAX2(builder->layout.num_sets,
+                                          library->num_sets);
+-         assert(builder->layout.num_sets <= builder->device->physical_device->usable_sets);
++         builder->layout.independent_sets |= library->independent_sets;
+          for (unsigned j = 0; j < library->num_sets; j++) {
+-            builder->layout.set[j].layout = library->layouts[j];
++            /* With independent sets another library may know this set. */
++            if (library->layouts[j])
++               builder->layout.set[j].layout = library->layouts[j];
+          }
+ 
+          builder->layout.push_constant_size = library->push_constant_size;
+       }
+ 
+-      tu_pipeline_layout_init(&builder->layout);
++      if (!tu_pipeline_layout_init(builder->device->physical_device,
++                                   &builder->layout))
++         return vk_errorf(builder->device, VK_ERROR_UNKNOWN,
++                          "The libraries use too many descriptor sets");
+    }
+ 
++   pipeline->set_slots = builder->layout.slots;
++
+    if (pipeline->type == TU_PIPELINE_GRAPHICS_LIB) {
+       struct tu_graphics_lib_pipeline *library =
+          tu_pipeline_to_graphics_lib(pipeline);
++      library->independent_sets = builder->layout.independent_sets;
+       library->num_sets = builder->layout.num_sets;
+       for (unsigned i = 0; i < library->num_sets; i++) {
+          library->layouts[i] = builder->layout.set[i].layout;
+@@ -2418,6 +2426,8 @@ tu_pipeline_builder_parse_layout(struct tu_pipeline_builder *builder,
+       }
+       library->push_constant_size = builder->layout.push_constant_size;
+    }
++
++   return VK_SUCCESS;
+ }
+ 
+ static void
+@@ -2450,7 +2460,7 @@ tu_emit_program_state(struct tu_cs *sub_cs,
+    uint32_t safe_variants =
+       ir3_trim_constlen(variants, dev->compiler);
+ 
+-   unsigned dynamic_descriptor_sizes[MAX_SETS] = { };
++   unsigned dynamic_descriptor_sizes[TU_MAX_LAYOUT_SETS] = { };
+ 
+    for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+         stage < ARRAY_SIZE(variants); stage = static_cast<mesa_shader_stage>(stage + 1)) {
+@@ -2462,7 +2472,7 @@ tu_emit_program_state(struct tu_cs *sub_cs,
+             draw_states[stage] = shaders[stage]->state;
+          }
+ 
+-         for (unsigned i = 0; i < MAX_SETS; i++) {
++         for (unsigned i = 0; i < TU_MAX_LAYOUT_SETS; i++) {
+             if (shaders[stage]->dynamic_descriptor_sizes[i] >= 0) {
+                dynamic_descriptor_sizes[i] =
+                   shaders[stage]->dynamic_descriptor_sizes[i];
+@@ -2499,7 +2509,7 @@ tu_emit_program_state(struct tu_cs *sub_cs,
+    }
+ 
+    unsigned dynamic_descriptor_offset = 0;
+-   for (unsigned i = 0; i < MAX_SETS; i++) {
++   for (unsigned i = 0; i < TU_MAX_LAYOUT_SETS; i++) {
+       prog->dynamic_descriptor_offsets[i] = dynamic_descriptor_offset;
+       dynamic_descriptor_offset += dynamic_descriptor_sizes[i];
+    }
+@@ -4788,9 +4798,9 @@ tu_pipeline_builder_build(struct tu_pipeline_builder *builder,
+ 
+    /* Compile and upload shaders unless a library has already done that. */
+    if ((*pipeline)->program.vs_state.size == 0) {
+-      tu_pipeline_builder_parse_layout(builder, *pipeline);
+-
+-      result = tu_pipeline_builder_compile_shaders(builder, *pipeline);
++      result = tu_pipeline_builder_parse_layout(builder, *pipeline);
++      if (result == VK_SUCCESS)
++         result = tu_pipeline_builder_compile_shaders(builder, *pipeline);
+       if (result != VK_SUCCESS) {
+          tu_pipeline_finish(*pipeline, builder->device, builder->alloc);
+          vk_object_free(&builder->device->vk, builder->alloc, *pipeline);
+@@ -5273,6 +5283,7 @@ tu_compute_pipeline_create(VkDevice device,
+    }
+ 
+    pipeline->base.active_desc_sets = shader->active_desc_sets;
++   pipeline->base.set_slots = layout->slots;
+ 
+    v = shader->variant;
+ 
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -121,7 +121,7 @@ struct tu_program_state
+ 
+       char stage_blake3[MESA_SHADER_STAGES][BLAKE3_HEX_LEN];
+ 
+-      unsigned dynamic_descriptor_offsets[MAX_SETS];
++      unsigned dynamic_descriptor_offsets[TU_MAX_LAYOUT_SETS];
+ 
+       /* Whether any shader reads the descriptor set base addresses from
+        * consts, so the consts have to be re-emitted when sets change.
+@@ -200,6 +200,7 @@ struct tu_pipeline
+ 
+    VkShaderStageFlags active_stages;
+    uint32_t active_desc_sets;
++   struct tu_set_slots set_slots;
+ 
+    /* mask of enabled dynamic states
+     * if BIT(i) is set, pipeline->dynamic_state[i] is used
+@@ -266,7 +267,7 @@ struct tu_graphics_lib_pipeline {
+    } shaders[MESA_SHADER_FRAGMENT + 1];
+ 
+    /* Used to stitch together an overall layout for the final pipeline. */
+-   struct tu_descriptor_set_layout *layouts[MAX_SETS];
++   struct tu_descriptor_set_layout *layouts[TU_MAX_LAYOUT_SETS];
+    unsigned num_sets;
+    unsigned push_constant_size;
+    bool independent_sets;
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -386,8 +386,10 @@ lower_vulkan_resource_index(struct tu_device *dev, nir_builder *b,
+       }
+       assert(dev->physical_device->reserved_set_idx >= 0);
+       set = dev->physical_device->reserved_set_idx;
+-   } else
++   } else {
+       base = nir_imm_int(b, binding_layout->offset / (4 * FDL6_TEX_CONST_DWORDS));
++      set = tu_set_slot(&layout->slots, set);
++   }
+ 
+    unsigned stride = binding_layout->size / (4 * FDL6_TEX_CONST_DWORDS);
+    assert(util_is_power_of_two_nonzero(stride));
+@@ -610,7 +612,8 @@ build_bindless(struct tu_device *dev, nir_builder *b,
+    *descriptor_valid = !bind_layout->partially_bound &&
+       can_speculate_descriptor;
+ 
+-   return bindless_resource_ir3(b, set, desc_offset, can_speculate_descriptor);
++   return bindless_resource_ir3(b, tu_set_slot(&layout->slots, set),
++                                desc_offset, can_speculate_descriptor);
+ }
+ 
+ /* Loads num_dwords dwords of a bindless descriptor, starting at first_dword,
+@@ -1658,11 +1661,13 @@ tu_lower_io(nir_shader *shader, struct tu_device *dev,
+    if (dev->physical_device->compiler_options.enable_ssbo_emulation ||
+        (dev->physical_device->compiler_options.enable_texel_buffer_emulation &&
+         !dev->compiler->info->props.has_resbase)) {
+-      const_state->num_bindless_base_addresses = layout->num_sets;
++      const unsigned num_slots =
++         layout->slots.compact ? layout->slots.num_slots : layout->num_sets;
++      const_state->num_bindless_base_addresses = num_slots;
+ 
+       if (dev->physical_device->reserved_set_idx >= 0) {
+          const_state->num_bindless_base_addresses =
+-            MAX2(layout->num_sets,
++            MAX2(num_slots,
+                  static_cast<unsigned>(dev->physical_device->reserved_set_idx) + 1);
+       }
+ 
+@@ -3426,7 +3431,7 @@ tu_shader_init(struct tu_device *dev, const void *key_data, size_t key_size)
+    shader->const_state.inline_uniforms_ubo.idx = -1;
+    shader->const_state.bindless_base_addrs_ubo.idx = -1;
+ 
+-   for (unsigned i = 0; i < MAX_SETS; i++)
++   for (unsigned i = 0; i < TU_MAX_LAYOUT_SETS; i++)
+       shader->dynamic_descriptor_sizes[i] = -1;
+ 
+    return shader;
+@@ -3439,7 +3444,7 @@ tu_shader_cache_process_blob(IO &io, struct tu_shader *shader)
+    io.bytes(&shader->const_state, sizeof(shader->const_state));
+    io.bytes(shader->dynamic_descriptor_sizes, sizeof(shader->dynamic_descriptor_sizes));
+    io.u32(shader->view_mask);
+-   io.u8(shader->active_desc_sets);
++   io.u32(shader->active_desc_sets);
+    io.boolean(shader->per_layer_viewport);
+ 
+    io.variant(shader->variant);
+diff --git a/src/freedreno/vulkan/tu_shader.h b/src/freedreno/vulkan/tu_shader.h
+--- a/src/freedreno/vulkan/tu_shader.h
++++ b/src/freedreno/vulkan/tu_shader.h
+@@ -77,14 +77,14 @@ struct tu_shader
+ 
+    struct tu_const_state const_state;
+    uint32_t view_mask;
+-   uint8_t active_desc_sets;
++   uint32_t active_desc_sets;
+ 
+    /* The dynamic buffer descriptor size for descriptor sets that we know
+     * about. This is used when linking to piece together the sizes and from
+     * there calculate the offsets. It's -1 if we don't know because the
+     * descriptor set layout is NULL.
+     */
+-   int dynamic_descriptor_sizes[MAX_SETS];
++   int dynamic_descriptor_sizes[TU_MAX_LAYOUT_SETS];
+ 
+    /* For all shader types other than FS, store whether the viewport was
+     * rewritten to equal the layer.

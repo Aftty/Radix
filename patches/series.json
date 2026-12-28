@@ -180,5 +180,12 @@
       "android"
     ],
     "summary": "Emit blend constants and other color blend state again after a pipeline without color attachments replaced them"
+  },
+  {
+    "file": "tu-set-slots.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Give empty descriptor sets no hardware slot in layouts beyond the limit, reject layouts that do not fit, and keep the sets of independent libraries when linking"
   }
 ]

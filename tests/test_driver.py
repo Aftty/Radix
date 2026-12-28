@@ -166,7 +166,7 @@ def sets(run, chip):
         check(draw.bases == {0, 1}, f'{chip} {mode}: shader sets {draw.bases}')
 
 
-CHECKS = [blend, indirect]
+CHECKS = [blend, indirect, sets]
 
 
 def main(mesa, out):
