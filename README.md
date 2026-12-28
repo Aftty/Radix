@@ -31,7 +31,9 @@ Android ZIP SHA-256은 `db42c6e3dbfa594d094d4d3dfc1026beefb888ba19f0a0dc1b4ff671
 
 Mesa 27.0.0-devel `378259423449d7b45f335ae4c6b4b7d10ba61549`와 NDK r26d `26.3.11579264`를 사용합니다. [고정 입력](upstream.json)을 확인하고 원본 `sources/mesa`는 그대로 두세요. [패치 목록](patches/series.json)의 35개 패치는 작업 사본에 순서대로 적용됩니다.
 
-Linux x86-64에서 C/C++17 컴파일러, Git, curl, pkg-config, binutils, flex, bison, m4, glslangValidator, zlib·libdrm·libarchive·libxml2·Lua 5.4 개발 패키지, Python 3.10 이상과 Meson, Ninja, Mako, PyYAML, packaging이 필요합니다. lxml과 spirv-val이 있으면 추가 검사를 수행합니다.
+Linux x86-64에서 C/C++17 컴파일러, Git, curl, pkg-config, binutils, flex, bison, m4, glslangValidator 15.1.0, zlib·libdrm·libarchive·libxml2·Lua 5.4 개발 패키지, Python 3.10 이상과 Meson, Ninja, Mako, PyYAML, packaging이 필요합니다. lxml과 spirv-val이 있으면 추가 검사를 수행합니다.
+
+[glslang 15.1.0](https://github.com/KhronosGroup/glslang/releases/tag/15.1.0)의 `glslangValidator`를 PATH 앞에 두세요. `glslangValidator --version`의 첫 줄에서 `Glslang Version: 11:15.1.0`을 확인하세요. 패키지 이름과 실행 파일의 버전이 다를 수 있습니다. 같은 소스라도 16.7.0으로 컴파일하면 내장 SPIR-V와 ZIP 해시가 달라집니다. 빌드는 15.1.0을 요구하며 Android 빌드에 사용한 실행 파일의 버전을 ZIP의 `BUILD.txt`에 기록합니다.
 
 전체 소스 압축본에는 Mesa와 Expat 입력이 포함됩니다. 오프라인에서는 압축을 푼 디렉터리에서 실행하세요. Git으로 내려받은 경우 첫 실행에 원본을 가져옵니다.
 

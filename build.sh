@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 : "${ANDROID_NDK_HOME:?Point ANDROID_NDK_HOME at Android NDK r26d}"
 export PYTHONDONTWRITEBYTECODE=1
+python3 -c 'from scripts.android import glslang_version; print("glslang", glslang_version("glslangValidator"))'
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 python3 scripts/prepare.py "$work"

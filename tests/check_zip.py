@@ -31,6 +31,8 @@ def verify_zip(target=None):
             verify_library(library)
         meta = json.loads(archive.read('meta.json'))
         build = json.loads(archive.read('BUILD.txt'))
+        check('glslang' in build, 'Missing glslang version')
+        check(build['glslang'] == '15.1.0', 'Wrong glslang version')
         check(build['version'] == meta['driverVersion'] == version and
               meta['name'] == 'Radix v' + version,
               'Inconsistent driverInfo, build or loader version')

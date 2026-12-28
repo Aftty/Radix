@@ -125,6 +125,7 @@ def main(work, out, dest):
         "CREDITS.txt": credits,
         "BUILD.txt": (json.dumps({"upstream": json.loads((ROOT / "upstream.json").read_text()),
                                   "version": version,
+                                  "glslang": (out / "glslang-version").read_text().strip(),
                                   "patches": {n: hashlib.sha256((ROOT / "patches" / n).read_bytes()).hexdigest()
                                               for n in json.loads((work / "applied.json").read_text())}},
                                  indent=2) + "\n").encode(),
