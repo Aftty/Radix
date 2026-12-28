@@ -27,7 +27,7 @@ wrap = config['wrap-file']
 for kind in ('source', 'patch'):
     out = root / 'wraps' / wrap[kind + '_filename']
     urls = [wrap[kind + '_url'], wrap.get(kind + '_fallback_url'),
-            'https://github.com/mesonbuild/wrapdb/releases/download/' + wrap['wrapdb_version'] + '/' + out.name]
+            'https://github.com/mesonbuild/wrapdb/releases/download/expat_' + wrap['wrapdb_version'] + '/' + out.name]
     for url in dict.fromkeys(filter(None, urls)):
         if not subprocess.call(['curl', '-fsSL', '--retry', '2', '--output', out, url]):
             if hashlib.sha256(out.read_bytes()).hexdigest() == wrap[kind + '_hash']:
