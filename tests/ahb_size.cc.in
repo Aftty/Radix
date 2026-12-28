@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Exercise both Android call sites with legacy and current dma-buf semantics.
+#include <cerrno>
+#include <cstdint>
+#include <initializer_list>
+#include <cstdio>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "vulkan/vulkan_core.h"
+#include "android_stub/cutils/native_handle.h"
+
+static off_t reported, length, pos;
+static int seeks, stats, failures;
+static bool no_cur, fail_restore;
+static int fake_stat(int fd, struct stat *st)
+{
+   ++stats;
+   st->st_size = reported;
+   return fd == 7 ? 0 : -1;
+}
+static off_t fake_seek(int, off_t offset, int origin)
+{
+   ++seeks;
+   if (origin == SEEK_CUR) {
+      if (no_cur) { errno = EINVAL; return -1; }
+      return pos;
+   }
+   if (origin == SEEK_END)
+      return length < 0 ? -1 : (pos = length);
+   if (origin == SEEK_SET && !fail_restore)
+      return pos = offset;
+   return -1;
+}
+#define fstat fake_stat
+#define lseek fake_seek
+// SIZE_HELPER
+
+static VkResult properties(const native_handle_t *handle, VkDeviceSize *out)
+{
+   struct { VkDeviceSize allocationSize; } props{}, *pProperties = &props;
+// PROPERTIES
+   *out = pProperties->allocationSize;
+   return VK_SUCCESS;
+}
+
+static VkResult import_memory(const native_handle_t *handle, VkDeviceSize *out)
+{
+   VkResult result;
+   auto import = [&](VkDeviceSize size, int fd) {
+      *out = size;
+      return fd == 7 ? VK_SUCCESS : VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   };
+#define tu_bo_init_dmabuf(device, bo, size, alignment, flags, fd) import(size, fd)
+// IMPORT
+#undef tu_bo_init_dmabuf
+   return result;
+}
+
+int main()
+{
+   NATIVE_HANDLE_DECLARE_STORAGE(storage, 1, 0);
+   auto *h = reinterpret_cast<native_handle_t *>(storage);
+   h->version = sizeof(*h);
+   h->numFds = 1;
+   h->numInts = 0;
+   auto check = [&](const char *what, off_t st_size, off_t end, off_t start,
+                    VkDeviceSize want, int calls, bool legacy = false,
+                    int fd = 7, bool restore_error = false) {
+      h->data[0] = fd;
+      for (auto fn : {properties, import_memory}) {
+         reported = st_size; length = end; pos = start;
+         stats = seeks = 0; no_cur = legacy; fail_restore = restore_error;
+         VkDeviceSize size = 0;
+         VkResult rc = fn(h, &size);
+         if (rc != (want ? VK_SUCCESS : VK_ERROR_INVALID_EXTERNAL_HANDLE) ||
+             size != want || (!restore_error && pos != start) || stats != 1 || seeks != calls) {
+            fprintf(stderr, "%s %s: result=%d size=%llu pos=%lld stats=%d seeks=%d\n",
+                    fn == properties ? "query" : "import", what, rc,
+                    (unsigned long long)size, (long long)pos, stats, seeks);
+            ++failures;
+         }
+      }
+   };
+   check("current", 8192, -1, 13, 8192, 0);
+   check("legacy", 0, 8192, 13, 8192, 3);
+   check("negative", -1, 4096, 7, 4096, 3);
+   check("no SEEK_CUR", 0, 4096, 0, 4096, 3, true);
+   check("bad stat", 0, 8192, 13, 0, 0, false, -1);
+   check("bad end", 0, -1, 13, 0, 2);
+   check("empty", 0, 0, 13, 0, 3);
+   check("bad restore", 0, 4096, 13, 0, 3, false, 7, true);
+   if (failures) return 1;
+   puts("16 AHB query/import size and offset checks passed");
+}

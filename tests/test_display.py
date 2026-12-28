@@ -12,6 +12,28 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_ahb_size(mesa):
+    android = (mesa / 'src/vulkan/runtime/vk_android.c').read_text()
+    device = (mesa / 'src/freedreno/vulkan/tu_device.cc').read_text()
+
+    def after_handle(source, handle, end):
+        pos = source.index('const native_handle_t *handle = AHardwareBuffer_getNativeHandle(' + handle + ');')
+        return source[source.index('\n', pos):source.index(end, pos)]
+
+    helper = 'VkDeviceSize\nvk_android_dma_buf_size('
+    start = android.find(helper)
+    code = (Path(__file__).with_name('ahb_size.cc.in').read_text()
+            .replace('// SIZE_HELPER', android[start:android.index('\n}', start)+2] if start >= 0 else '')
+            .replace('// PROPERTIES', after_handle(android, 'buffer', 'VkMemoryFdPropertiesKHR fd_props'))
+            .replace('// IMPORT', after_handle(device, 'mem->vk.ahardware_buffer', '#else')))
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / 'ahb_size.cc'
+        src.write_text(code)
+        exe = src.with_suffix('')
+        subprocess.run(['c++', '-std=c++17', '-I', mesa / 'include', src, '-o', exe], check=True)
+        subprocess.run([exe], check=True)
+
+
 def render(mesa):
     image = (mesa / 'src/freedreno/vulkan/tu_image.cc').read_text()
     device = (mesa / 'src/freedreno/vulkan/tu_device.cc').read_text()
@@ -32,7 +54,6 @@ def render(mesa):
     body = between(image, 'struct radix_mapper {', '/* Deferred ANB image')
     assert image.count('tu_radix_android_layout(') == 3
     assert device.count('tu_radix_android_layout(') == 1
-    assert 'lseek(handle->data[0]' not in device + android
     assert 'img->vk.android_deferred_create_info->pNext =' not in image
     formats = (mesa / 'src/vulkan/util/vk_format.c').read_text()
     cases = []
@@ -80,6 +101,7 @@ def render_ir3(mesa):
 
 
 def configure(mesa, host, build):
+    check_ahb_size(mesa)
     # Add a test target to a disposable copy only. The Android input is untouched.
     if not host.exists():
         shutil.copytree(mesa, host, symlinks=True,
