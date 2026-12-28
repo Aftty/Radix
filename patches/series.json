@@ -117,5 +117,12 @@
       "android"
     ],
     "summary": "TU_A840_TRACE_PASS=N logs a 256-pass window of mode, UBWC coverage, tile candidates, draw IB bytes and flush commands"
+  },
+  {
+    "file": "a840-android-layout.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "A840 only. Resolve missing Android RGB layout information on native buffer and AHardwareBuffer imports with format checks and Mesa layout sizes."
   }
 ]

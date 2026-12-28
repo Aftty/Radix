@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Synthetic Android imports. Real Mesa FDL, device records and format tables.
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "vulkan/vulkan_core.h"
+#include "android_stub/cutils/native_handle.h"
+#include "android_stub/system/graphics-base-v1.0.h"
+#include "drm-uapi/drm_fourcc.h"
+#include "freedreno_layout.h"
+#include "fd6_hw.h"
+#include "util/u_atomic.h"
+
+struct tu_physical_device {
+   fd_dev_id dev_id;
+   struct fd_dev_info dev_info;
+};
+
+static pipe_format vk_format_to_pipe_format(VkFormat f)
+{
+   switch (f) {
+// FORMAT_MAP
+   default: assert(false); return PIPE_FORMAT_NONE;
+   }
+}
+
+// Upstream RGB modifier detection, unchanged in r1. Run it on the same
+// synthetic native handles used by the Android import tests.
+[[gnu::noinline]] static uint64_t mesa_fallback(const native_handle_t *handle)
+{
+   struct { const native_handle_t *handle; } buffer{handle};
+   struct { uint64_t modifier; } result{DRM_FORMAT_MOD_INVALID};
+   auto *hnd = &buffer;
+   auto *out = &result;
+// Mesa uses a signed native_handle element and an unsigned magic value.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+// MESA_FALLBACK
+#pragma GCC diagnostic pop
+   return result.modifier;
+}
+
+static int logs;
+#define mesa_logi(...) do { if (false) printf(__VA_ARGS__); ++logs; } while (0)
+// RADIX_LAYOUT
+#undef mesa_logi
+
+int main()
+{
+   const uint64_t unknown = DRM_FORMAT_MOD_INVALID;
+   const uint64_t linear = DRM_FORMAT_MOD_LINEAR;
+   const uint64_t ubwc = DRM_FORMAT_MOD_QCOM_COMPRESSED;
+   FILE *file = tmpfile();
+   assert(file);
+   NATIVE_HANDLE_DECLARE_STORAGE(storage, 3, 3);
+   auto *handle = reinterpret_cast<native_handle_t *>(storage);
+   memset(storage, 0, sizeof(storage));
+   handle->version = sizeof(*handle);
+   handle->numFds = 2;
+   handle->numInts = 3;
+   int *data = reinterpret_cast<int *>(storage + sizeof(*handle));
+   int *words = data + 2;
+   data[0] = fileno(file);
+   words[1] = HAL_PIXEL_FORMAT_RGBA_8888;
+   VkImageCreateInfo ci{};
+   ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+   ci.imageType = VK_IMAGE_TYPE_2D;
+   ci.extent = {1920, 1080, 1};
+   ci.mipLevels = 1;
+   ci.arrayLayers = 1;
+   ci.samples = VK_SAMPLE_COUNT_1_BIT;
+   ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+   VkSubresourceLayout plane{};
+   plane.rowPitch = 1920 * 4;
+   VkImageDrmFormatModifierExplicitCreateInfoEXT drm{};
+   drm.pPlaneLayouts = &plane;
+   drm.drmFormatModifierPlaneCount = 1;
+   tu_physical_device phys{};
+   int checks = 0;
+   auto expect = [&](uint64_t want, uint64_t initial = DRM_FORMAT_MOD_INVALID,
+                     int hal = HAL_PIXEL_FORMAT_RGBA_8888) {
+      drm.drmFormatModifier = initial;
+      VkSubresourceLayout before = plane;
+      tu_radix_android_layout(&phys, &ci, handle, hal, &drm);
+      if (drm.drmFormatModifier != want) {
+         fprintf(stderr, "Layout expectation %d failed\n", checks + 1);
+         abort();
+      }
+      assert(!memcmp(&before, &plane, sizeof(plane)));
+      ++checks;
+   };
+   auto resize = [&](off_t size) {
+      assert(ftruncate(fileno(file), size) == 0);
+   };
+   const uint64_t ids[] = {0xffff44050a31ULL, 0xffff44050a21ULL};
+   for (uint64_t id : ids) {
+      phys.dev_id = {0, id};
+      phys.dev_info = *fd_dev_info_raw(&phys.dev_id);
+      fdl_explicit_layout ext = {0, uint32_t(plane.rowPitch)};
+      fdl_image_params params{};
+      params.format = PIPE_FORMAT_R8G8B8A8_UNORM;
+      params.nr_samples = params.depth0 = params.array_size = params.mip_levels = 1;
+      params.width0 = ci.extent.width;
+      params.height0 = ci.extent.height;
+      params.ubwc = params.force_ubwc = true;
+      params.tile_mode = TILE6_3;
+      fdl_layout compressed{};
+      assert(fdl6_layout_image(&compressed, &phys.dev_info, &params, &ext));
+      uint64_t plain = plane.rowPitch * ci.extent.height;
+      assert(compressed.ubwc && compressed.size > plain);
+      printf("A840 %llx, 1920x1080, linear %llu, UBWC %llu bytes\n",
+             (unsigned long long)id, (unsigned long long)plain,
+             (unsigned long long)compressed.size);
+      resize(compressed.size);
+      words[2] = 0;
+      assert(mesa_fallback(handle) == unknown);
+      expect(linear, mesa_fallback(handle));
+      expect(ubwc, ubwc);
+      words[2] = 1 << 27;
+      assert(mesa_fallback(handle) == unknown);
+      expect(ubwc, mesa_fallback(handle));
+      expect(linear, linear);
+      expect(1234, 1234);
+      ci.tiling = VK_IMAGE_TILING_LINEAR;
+      expect(unknown);
+      ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+      resize(plain);
+      expect(unknown); // Conflict between header and allocation.
+      words[2] = 0;
+      words[0] = 0x676d736d;
+      words[1] = 0;
+      assert(mesa_fallback(handle) == linear);
+      expect(linear, mesa_fallback(handle));
+      words[1] = 1 << 27;
+      assert(mesa_fallback(handle) == ubwc);
+      expect(ubwc, mesa_fallback(handle));
+      words[1] = HAL_PIXEL_FORMAT_RGBA_8888;
+      words[0] = 12345;
+      expect(linear); // No space for the UBWC header.
+      resize(compressed.size);
+      expect(unknown); // Size alone cannot establish compression.
+      words[0] = 0;
+      words[1] = HAL_PIXEL_FORMAT_BGRA_8888;
+      expect(unknown);
+      words[1] = HAL_PIXEL_FORMAT_RGBA_8888;
+      handle->numInts = 2;
+      expect(unknown);
+      handle->numInts = -1;
+      expect(unknown);
+      handle->numInts = 3;
+      handle->numFds = 0;
+      expect(unknown);
+      handle->numFds = 4;
+      expect(unknown);
+      handle->numFds = 2;
+      handle->version = 0;
+      expect(unknown);
+      handle->version = sizeof(*handle);
+      ci.format = VK_FORMAT_D32_SFLOAT;
+      expect(unknown);
+      ci.format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+      expect(unknown);
+      ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+      expect(unknown, unknown, HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED);
+      expect(unknown, unknown, HAL_PIXEL_FORMAT_RGBA_FP16);
+      ci.arrayLayers = 2;
+      expect(unknown);
+      ci.arrayLayers = 1;
+      ci.mipLevels = 2;
+      expect(unknown);
+      ci.mipLevels = 1;
+      ci.flags = VK_IMAGE_CREATE_PROTECTED_BIT;
+      expect(unknown);
+      ci.flags = 0;
+      ci.samples = VK_SAMPLE_COUNT_4_BIT;
+      expect(unknown);
+      ci.samples = VK_SAMPLE_COUNT_1_BIT;
+      drm.drmFormatModifierPlaneCount = 2;
+      expect(unknown);
+      drm.drmFormatModifierPlaneCount = 1;
+      plane.offset = 128;
+      expect(unknown);
+      plane.offset = 0;
+      plane.rowPitch = 128;
+      expect(unknown);
+      plane.rowPitch = UINT64_MAX;
+      expect(unknown);
+      plane.rowPitch = ci.extent.width * 4;
+      resize(plain - 1);
+      expect(unknown);
+      resize(plain);
+      expect(linear);
+      phys.dev_id = {630, 0};
+      expect(unknown);
+   }
+   assert(logs == 12);
+   assert(ftell(file) == 0);
+   fclose(file);
+   printf("%d Android import checks passed\n", checks);
+}

@@ -11,7 +11,8 @@ class IndependentBuild(unittest.TestCase):
     def test_series(self):
         files = read_series(ROOT / 'patches')
         self.assertTrue({'a840-lto.patch','a840-budget.patch','a840.patch',
-                         'tu-heap-lifetime.patch','radix-info.patch'}.issubset(files))
+                         'tu-heap-lifetime.patch','radix-info.patch',
+                         'a840-android-layout.patch'}.issubset(files))
         self.assertNotIn('a840-ir3-rules.patch', files)
         for name in files:
             raw = (ROOT / 'patches' / name).read_text()

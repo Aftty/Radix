@@ -8,7 +8,7 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 python3 scripts/prepare.py "$work"
 python3 -m unittest discover -s tests
-for suite in lto memory pass_key records; do
+for suite in lto memory pass_key records display; do
     python3 "tests/test_$suite.py" "$work/mesa"
 done
 python3 scripts/android.py "$work"

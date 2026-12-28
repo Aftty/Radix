@@ -1,6 +1,6 @@
-Radix v1.0.0-r1
+Radix v1.0.0-r2
 Android ARM64 Vulkan driver for the Radix project by Aftty
-Independent build revision dated 2026-12-28
+Android buffer layout test revision dated 2026-12-28
 
 This test build uses unmodified Mesa inputs and the local Radix patches
 listed in patches/series.json. Radix changes are distributed under GNU
@@ -8,7 +8,7 @@ GPL version 3 only, without warranty. The original notices, licenses and
 terms of Mesa, Expat and the toolchain components remain in effect.
 
 Corresponding source distributed alongside this test build
-Radix-v1.0.0-r1-source.tar.xz
+Radix-v1.0.0-r2-source.tar.xz
 The archive contains the pristine Mesa tree, Expat source and Meson wrap
 patch, all applied patches, tests, build and packaging scripts. Consult
 README.md for the build procedure and LICENSE for the GPL terms.
@@ -30,4 +30,10 @@ its imported helper files and the derived build recipe. It ports the
 Radix pipeline and heap work, introduces a new retained shader record
 format, A840 budget sampling and a direct NDK build on upstream Mesa.
 The test driver identifies its revision in Vulkan driverInfo.
+The r2 revision adds a Radix A840-only Android import policy with
+Freedreno layout checks. It uses the existing Mesa QCOM UBWC flag
+definition. The candidate native handle prefix is informed by device
+reports for other QTI devices in the Amphora Engine upstream notes.
+https://github.com/amphora-build/amphora-engine/blob/main/docs/UPSTREAM.md
+This private prefix is a heuristic. Device confirmation is pending.
 No endorsement by Mesa, Qualcomm or previous contributors is implied.

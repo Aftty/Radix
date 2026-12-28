@@ -1,0 +1,213 @@
+diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
+--- a/src/freedreno/vulkan/tu_image.h
++++ b/src/freedreno/vulkan/tu_image.h
+@@ -16,6 +16,15 @@
+ #include "tu_knl.h"
+ 
+ #define TU_MAX_PLANE_COUNT 3
++
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++struct native_handle;
++void
++tu_radix_android_layout(const struct tu_physical_device *phys,
++                        const VkImageCreateInfo *ci,
++                        const struct native_handle *handle, int hal_format,
++                        VkImageDrmFormatModifierExplicitCreateInfoEXT *drm);
++#endif
+ 
+ struct tu_image
+ {
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -32,6 +32,12 @@
+ #include "tu_rmv.h"
+ #include "tu_subsampled_image.h"
+ #include "tu_wsi.h"
++
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++#include <sys/stat.h>
++#include <system/graphics.h>
++#include "util/log.h"
++#endif
+ 
+ uint32_t
+ tu6_plane_count(VkFormat format)
+@@ -901,8 +907,134 @@
+ }
+ TU_GENX(tu_image_init);
+ 
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++/* Android can give us an explicit plane pitch but no DRM modifier. In that
++ * case the normal optimal-image path can put a UBWC header at offset zero
++ * even for a linear scanout buffer. Only inspect imported display formats.
++ * Never reinterpret a modifier supplied by the platform.
++ */
++void
++tu_radix_android_layout(const struct tu_physical_device *phys,
++                        const VkImageCreateInfo *ci,
++                        const struct native_handle *handle, int hal_format,
++                        VkImageDrmFormatModifierExplicitCreateInfoEXT *drm)
++{
++   if (!ci || !handle || drm->drmFormatModifierPlaneCount != 1 ||
++       !drm->pPlaneLayouts || drm->pPlaneLayouts[0].offset ||
++       ci->imageType != VK_IMAGE_TYPE_2D || ci->extent.depth != 1 ||
++       ci->mipLevels != 1 || ci->arrayLayers != 1 ||
++       ci->samples != VK_SAMPLE_COUNT_1_BIT ||
++       (ci->flags & (VK_IMAGE_CREATE_PROTECTED_BIT | VK_IMAGE_CREATE_SPARSE_BINDING_BIT)) ||
++       handle->version != (int) sizeof(native_handle_t) ||
++       handle->numFds < 1 || handle->numFds > 3 ||
++       handle->numInts < 0 || handle->numInts > NATIVE_HANDLE_MAX_INTS ||
++       handle->data[0] < 0)
++      return;
++
++   const char *name = fd_dev_name(&phys->dev_id);
++   if (!name || strcmp(name, "Adreno (TM) 840") != 0)
++      return;
++
++   switch (ci->format) {
++   case VK_FORMAT_R8G8B8A8_UNORM:
++   case VK_FORMAT_R8G8B8A8_SRGB:
++   case VK_FORMAT_B8G8R8A8_UNORM:
++   case VK_FORMAT_B8G8R8A8_SRGB:
++   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
++   case VK_FORMAT_R16G16B16A16_SFLOAT:
++   case VK_FORMAT_R5G6B5_UNORM_PACK16:
++      break;
++   default:
++      return;
++   }
++
++   /* Match a packed HAL color format as well. This excludes video, camera
++    * implementation-defined buffers and non-color external views.
++    */
++   unsigned cpp;
++   switch (hal_format) {
++   case HAL_PIXEL_FORMAT_RGBA_8888:
++   case HAL_PIXEL_FORMAT_RGBX_8888:
++   case HAL_PIXEL_FORMAT_BGRA_8888:
++   case HAL_PIXEL_FORMAT_RGBA_1010102: cpp = 4; break;
++   case HAL_PIXEL_FORMAT_RGBA_FP16: cpp = 8; break;
++   case HAL_PIXEL_FORMAT_RGB_565: cpp = 2; break;
++   default: return;
++   }
++
++   const uint32_t w = ci->extent.width, h = ci->extent.height;
++   const uint64_t pitch = drm->pPlaneLayouts[0].rowPitch;
++   const enum pipe_format fmt = vk_format_to_pipe_format(ci->format);
++   if (!w || !h || w > 16384 || h > 16384 ||
++       cpp != util_format_get_blocksize(fmt) ||
++       pitch < w * cpp || pitch > 16384u * cpp || (pitch & 63))
++      return;
++
++   const char *reason = "platform";
++   uint64_t bytes = 0, ubwc_bytes = 0;
++   if (drm->drmFormatModifier == DRM_FORMAT_MOD_INVALID) {
++      /* Handle words are allocator-private. Only read the flags for the
++       * observed zero / matching HAL format / flags prefix. Do not treat
++       * word 1 unconditionally as flags, it can be the pixel format.
++       */
++      const int *words = handle->data + handle->numFds;
++      const bool tagged = handle->numInts >= 3 &&
++                          words[0] == 0 && words[1] == hal_format;
++      const bool compressed = tagged && ((uint32_t)words[2] & (1u << 27));
++
++      /* Compare both layouts with the same pitch the import will use. A
++       * buffer large enough for UBWC isn't evidence that it uses UBWC.
++       * fstat doesn't change the caller's shared file offset.
++       */
++      struct stat st;
++      if (fstat(handle->data[0], &st) == 0 && st.st_size > 0)
++         bytes = st.st_size;
++      const struct fdl_explicit_layout plane = { 0, (uint32_t)pitch };
++      struct fdl_image_params params = {
++         .format = fmt, .nr_samples = 1, .width0 = w, .height0 = h,
++         .depth0 = 1, .mip_levels = 1, .array_size = 1,
++         .tile_mode = TILE6_LINEAR,
++      };
++      struct fdl_layout probe;
++      if (!fdl6_layout_image(&probe, &phys->dev_info, &params, &plane) ||
++          (bytes && probe.size > bytes))
++         return;
++      params.tile_mode = TILE6_3;
++      params.ubwc = params.force_ubwc = true;
++      if (fdl6_layout_image(&probe, &phys->dev_info, &params, &plane) && probe.ubwc)
++         ubwc_bytes = probe.size;
++      const bool fits_ubwc = ubwc_bytes && (!bytes || ubwc_bytes <= bytes);
++
++      reason = compressed ? "conflict" : "unknown";
++      if (tagged && !compressed) {
++         drm->drmFormatModifier = DRM_FORMAT_MOD_LINEAR;
++         reason = "format-flags";
++      } else if (compressed && fits_ubwc && ci->tiling != VK_IMAGE_TILING_LINEAR) {
++         drm->drmFormatModifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
++         reason = "format-flags";
++      } else if (!tagged && bytes && !fits_ubwc) {
++         drm->drmFormatModifier = DRM_FORMAT_MOD_LINEAR;
++         reason = "footprint";
++      }
++   }
++
++   /* Log a bounded sample on import, never in a draw or presentation loop.
++    * No native handles, addresses or user data are logged.
++    */
++   static int logged = 0;
++   if (p_atomic_read(&logged) < 12 && p_atomic_inc_return(&logged) <= 12) {
++      const uint64_t mod = drm->drmFormatModifier;
++      mesa_logi("Radix/A840 %ux%u pitch=%u hal=%d bytes=%llu ubwcBytes=%llu "
++                "layout=%s via=%s",
++                w, h, (unsigned)pitch, hal_format,
++                (unsigned long long)bytes, (unsigned long long)ubwc_bytes,
++                mod == DRM_FORMAT_MOD_LINEAR ? "linear" :
++                mod == DRM_FORMAT_MOD_QCOM_COMPRESSED ? "ubwc" :
++                mod == DRM_FORMAT_MOD_INVALID ? "unset" : "other", reason);
++   }
++}
++
+ /* Deferred ANB image support for ANB v8+ aliased images. */
+-#ifdef VK_USE_PLATFORM_ANDROID_KHR
+ static VkResult
+ tu_android_get_wsi_memory(struct tu_device *dev,
+                           const VkBindImageMemoryInfo *bind_info,
+@@ -930,6 +1062,9 @@
+                                       TU_MAX_PLANE_COUNT);
+    if (result != VK_SUCCESS)
+       return result;
++
++   tu_radix_android_layout(dev->physical_device, img->vk.android_deferred_create_info,
++                           anb->handle, anb->format, &eci);
+ 
+    VkExternalMemoryImageCreateInfo external_info = {
+       .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+@@ -1040,6 +1175,12 @@
+       if (result != VK_SUCCESS)
+          goto fail;
+ 
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++      const VkNativeBufferANDROID *anb =
++         vk_find_struct_const(pCreateInfo->pNext, NATIVE_BUFFER_ANDROID);
++      tu_radix_android_layout(device->physical_device, pCreateInfo,
++                              anb->handle, anb->format, &eci);
++#endif
+       plane_layouts = a_plane_layouts;
+       modifier = eci.drmFormatModifier;
+    }
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -4005,6 +4005,15 @@
+        * Keep the stack-backed layout chain local to this call.
+        */
+       VkImageCreateInfo image_info = *mem->image->vk.android_deferred_create_info;
++      if (eci.drmFormatModifier == DRM_FORMAT_MOD_INVALID) {
++         AHardwareBuffer_Desc desc;
++         AHardwareBuffer_describe(mem->vk.ahardware_buffer, &desc);
++         tu_radix_android_layout(device->physical_device,
++                                 &image_info,
++                                 AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer),
++                                 desc.format, &eci);
++      }
++
+       eci.pNext = image_info.pNext;
+       image_info.pNext = &eci;
+ 

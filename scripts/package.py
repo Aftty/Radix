@@ -49,6 +49,7 @@ def verify(work, library):
     check(("git-" + pins["mesa"][:10]).encode() in data, "Wrong Mesa revision")
     check(b"Adreno (TM) 840" in data and b"TU_A840_SYSMEM_FAST" in data, "A840 support missing")
     check((' / Radix ' + version).encode() in data, "Driver version mismatch")
+    check(b'Radix/A840 ' in data and b'format-flags' in data, "Android layout fix missing")
     table = subprocess.check_output(["readelf", "-W", "--dyn-syms", library], text=True)
     check(re.search(r"OBJECT\s+GLOBAL\s+DEFAULT\s+[0-9]+\s+HMI$", table, re.M),
           "Missing Android HAL module entry point")
@@ -93,8 +94,8 @@ def main(work, out, dest):
     version = (ROOT / "VERSION").read_text().strip()
     name = "Radix v" + version
     metadata = dict(schemaVersion=1, name=name, author="Aftty", vendor="Mesa",
-                    description="Radix test build for Adreno 840, directly based on Mesa Turnip (Android ARM64 / KGSL)",
-                    packageVersion="2", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
+                    description="Radix Adreno 840 Android buffer layout test (Mesa Turnip, ARM64 / KGSL)",
+                    packageVersion="3", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
     files = {
         LIB: verify(work, out / LIB),
         "meta.json": (json.dumps(metadata, indent=2) + "\n").encode(),
