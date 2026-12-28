@@ -36,7 +36,7 @@ def verify_zip(target=None):
         check(build['version'] == meta['driverVersion'] == version and
               meta['name'] == 'Radix v' + version,
               'Inconsistent driverInfo, build or loader version')
-        check(meta['packageVersion'] == '9', 'Unexpected loader package revision')
+        check(meta['packageVersion'] == '10', 'Unexpected loader package revision')
         check(meta['libraryName'] == LIB and meta['minApi'] == pins['api'] == 30 and
               build['upstream'] == pins, 'Unexpected build or ABI')
         check(list(build['patches']) == read_series(root / 'patches'), 'Wrong patch order')

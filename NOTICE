@@ -1,4 +1,4 @@
-Radix v1.2.0
+Radix v1.2.1
 Android ARM64 Vulkan driver for the Radix project by Aftty
 
 This build uses unmodified Mesa inputs and the local Radix patches
@@ -7,7 +7,7 @@ GPL version 3 only, without warranty. The original notices, licenses and
 terms of Mesa, Expat and the toolchain components remain in effect.
 
 Corresponding source
-https://github.com/Aftty/Radix/tree/v1.2.0
+https://github.com/Aftty/Radix/tree/v1.2.1
 Use the pinned Mesa and Expat inputs described in README.md and
 scripts/fetch.sh. Consult LICENSE for the GPL terms.
 
@@ -39,7 +39,7 @@ definition. The candidate native handle prefix is informed by device
 reports for other QTI devices in the Amphora Engine upstream notes.
 https://github.com/amphora-build/amphora-engine/blob/main/docs/UPSTREAM.md
 The driver does not rely on the unversioned r2 prefix. Hardware
-verification for v1.2.0 is pending. The GPU and layout changes and the compatibility
+verification for v1.2.1 is pending. The GPU and layout changes and the compatibility
 patches were developed against the pinned Mesa tree, Android sources
 and Vulkan specifications. The v1.0.0 behavior was used for comparison.
 No DD-Turnip patch, script or binary is a build input for this version.

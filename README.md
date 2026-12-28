@@ -1,23 +1,24 @@
-# Radix v1.2.0
+# Radix v1.2.1
 
 Aftty의 Android ARM64용 Mesa Turnip Vulkan 드라이버입니다. Adreno 840과 KGSL 커널을 우선 대상으로 합니다. Android 11(API 30) 이상에서 사용자 GPU 드라이버를 불러올 수 있는 앱에 적용합니다.
 
-**[Android ZIP 다운로드](https://github.com/Aftty/Radix/releases/download/v1.2.0/Radix-v1.2.0-Android.zip)** · [릴리스](https://github.com/Aftty/Radix/releases/tag/v1.2.0) · [검증과 인수인계](docs/1.2-validation.md) · [전체 소스](https://github.com/Aftty/Radix/releases/download/v1.2.0/Radix-v1.2.0-source.tar.xz) · [SHA-256](https://github.com/Aftty/Radix/releases/download/v1.2.0/Radix-v1.2.0-SHA256SUMS.txt)
+**v1.2.1 출시 후보** · 로더 개정 10 · [빌드와 검증](#빌드와-검증) · [이전 정식판 v1.2.0](https://github.com/Aftty/Radix/releases/tag/v1.2.0)
 
 ## 설치와 복구
 
-1. 사용 중인 드라이버를 보관하고 앱의 사용자 GPU 드라이버 메뉴에서 `Radix-v1.2.0-Android.zip`을 압축 그대로 가져오세요.
-2. **Radix v1.2.0**을 선택한 뒤 앱을 완전히 종료하고 다시 시작하세요. 드라이버 정보의 `Radix 1.2.0`을 확인하세요.
-3. 첫 화면과 미션 진입, 백그라운드 복귀, 화면 재생성을 확인하세요. 검은 화면이나 색 타일, 멈춤이 생기면 [dev.3 ZIP](https://github.com/Aftty/Radix/releases/download/v1.1.0-dev.3/Radix-v1.1.0-dev.3-Android.zip)을 다시 선택하고 앱을 재시작하세요. 게임 데이터는 그대로 두세요.
-
-Android ZIP SHA-256은 `db42c6e3dbfa594d094d4d3dfc1026beefb888ba19f0a0dc1b4ff671cd2d7cdb`입니다.
+1. 사용 중인 드라이버를 보관하고 앱의 사용자 GPU 드라이버 메뉴에서 `Radix-v1.2.1-Android.zip`을 압축 그대로 가져오세요.
+2. **Radix v1.2.1**을 선택한 뒤 앱을 완전히 종료하고 다시 시작하세요. 드라이버 정보의 `Radix 1.2.1`을 확인하세요.
+3. 첫 화면과 미션 진입, 백그라운드 복귀, 화면 재생성을 확인하세요. 검은 화면이나 색 타일, 멈춤이 생기면 [v1.2.0 ZIP](https://github.com/Aftty/Radix/releases/download/v1.2.0/Radix-v1.2.0-Android.zip) 또는 HITMAN 화면이 확인된 [dev.3 ZIP](https://github.com/Aftty/Radix/releases/download/v1.1.0-dev.3/Radix-v1.1.0-dev.3-Android.zip)을 다시 선택하고 앱을 재시작하세요. 게임 데이터는 그대로 두세요.
 
 ## 변경점과 검증 범위
 
+- **구형 커널** — AHB 속성 조회와 가져오기에서 `fstat`이 0 이하 크기를 돌려줄 때만 `lseek`으로 확인합니다. 읽을 수 있는 파일 위치는 복원하며, 현재 위치 조회를 지원하지 않는 구형 dma-buf는 0으로 되감습니다.
+- **명령 버퍼** — 초기 용량을 기기 페이지 크기로 올림해 한 페이지짜리 autotune 펜스 버퍼의 반복 해제를 방지합니다. 큰 버퍼의 회수 조건은 유지합니다.
+- **빌드** — Expat 예비 주소의 태그를 수정했습니다. glslang 15.1.0을 사용하며 패키지 검사에서 버전 누락과 불일치를 거부합니다.
 - **화면 버퍼** — A840에서 Vulkan과 Android가 서로 다른 RGB 채널 순서나 비트 폭을 지정했을 때 구형 핸들의 플래그만으로 압축을 판단하던 경로를 차단했습니다. 정상 조합은 기존의 명시적 LINEAR·UBWC 정보와 Mapper 5, 크기 및 메모리 배치 검사를 사용합니다.
 - **명령 기록** — dev.4의 A840 연속 바인딩 최적화를 유지했습니다. 앱의 FPS 제한, 프레임 생성, 발열 보호 설정은 바꾸지 않습니다.
 - **호환성** — dev.3에서 도입한 블렌드 상태 복원, 디스크립터 슬롯과 셰이더 캐시 일치 검사, 할당 실패 처리를 포함합니다. 패키지 검사에서는 최종 ZIP 안의 HMI와 정확한 드라이버 버전, 패치 순서도 대조합니다.
-- **실기기** — Galaxy S26 Ultra에서 HITMAN 화면이 정상이라는 사용자 보고는 dev.3에 해당합니다. v1.2.0의 실기기 출력과 장시간 안정성, 전력 및 스왑 변화는 미검증입니다. Adreno 810·812·825·829·830·831은 호스트에서 기기 생성까지 확인했습니다. 845·850은 등록하지 않았습니다.
+- **실기기** — Galaxy S26 Ultra에서 HITMAN 화면이 정상이라는 사용자 보고는 dev.3에 해당합니다. v1.2.0과 v1.2.1의 실기기 출력과 장시간 안정성, 전력 및 스왑 변화는 미검증입니다. Adreno 810·812·825·829·830·831은 호스트에서 기기 생성까지 확인했습니다. 845·850은 등록하지 않았습니다.
 
 ## 주요 옵션
 
@@ -42,13 +43,13 @@ set -euo pipefail
 test -d sources/mesa || bash scripts/fetch.sh
 export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
 BUILD_JOBS=4 bash build.sh
-unzip -t dist/Radix-v1.2.0-Android.zip
-sha256sum dist/Radix-v1.2.0-Android.zip
+unzip -t dist/Radix-v1.2.1-Android.zip
+sha256sum dist/Radix-v1.2.1-Android.zip
 ```
 
-태그의 소스에서 `python3 tests/check_zip.py /path/to/Radix-v1.2.0-Android.zip`으로 다운로드한 패키지도 확인할 수 있습니다. 배포본의 SHA-256과 대조하세요. 호스트 시험에는 Mesa의 no-op DRM shim을 사용합니다. 휴대전화의 실제 GPU 실행과 화면 출력은 기기에서 따로 확인해야 합니다.
+이 소스에서 `python3 tests/check_zip.py /path/to/Radix-v1.2.1-Android.zip`으로 후보 패키지도 확인할 수 있습니다. 두 작업 트리에서 독립적으로 빌드한 ZIP의 SHA-256을 대조하세요. 호스트 시험에는 Mesa의 no-op DRM shim을 사용합니다. 휴대전화의 실제 GPU 실행과 화면 출력은 기기에서 따로 확인해야 합니다.
 
-이전 기록은 [dev.4](docs/1.1-dev4-validation.md), [dev.3](docs/1.1-validation.md), [dev.1과 dev.2](docs/1.1-handoff.md), [r2](https://github.com/Aftty/Radix/blob/v1.0.0-r2-credits/README.md)에서 확인할 수 있습니다.
+이전 기록은 [v1.2.0](docs/1.2-validation.md), [dev.4](docs/1.1-dev4-validation.md), [dev.3](docs/1.1-validation.md), [dev.1과 dev.2](docs/1.1-handoff.md), [r2](https://github.com/Aftty/Radix/blob/v1.0.0-r2-credits/README.md)에서 확인할 수 있습니다.
 
 ## Credits
 
