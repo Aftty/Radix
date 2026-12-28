@@ -85,6 +85,67 @@ check_devices(void)
    printf("%u exact, KGSL, fuse, precedence and negative device checks passed\n", runs);
 }
 
+/* Test the C-compatible policy from the ICD with Mesa's real cache
+ * partitions, including the equality and underflow boundaries. */
+#include "common/fd6_gmem_cache.h"
+static unsigned selected;
+static bool test_option(const char *name, bool fallback)
+{
+   assert(!fallback);
+   assert(!strcmp(name, "TU_A810_SHORT_GMEM_SYSMEM") ||
+          !strcmp(name, "TU_A829_SHORT_GMEM_SYSMEM"));
+   return selected == (!strcmp(name, "TU_A810_SHORT_GMEM_SYSMEM") ? 810 : 829);
+}
+#define debug_get_bool_option test_option
+static int
+// CAPACITY
+#undef debug_get_bool_option
+
+static void
+check_gmem(void)
+{
+   unsigned checks = 0;
+   for (unsigned i = 0; i < ARRAY_SIZE(expected); ++i) {
+      uint64_t chip = expected[i].chip;
+      const struct fd_dev_info *info = lookup(chip);
+      unsigned full = info->gmem_size;
+      struct fd6_gmem_config g = {0}, s = {0};
+      unsigned usable = fd6_calc_gmem_cache_offsets(info, full, &g, &s);
+      assert(usable && usable == g.depth_ccu_offset && usable < full);
+      assert(s.depth_ccu_offset < full);
+      unsigned minimum = full - s.depth_ccu_offset;
+      assert(minimum > full - usable);
+      unsigned model = expected[i].model;
+      bool target = model == 810 || model == 829;
+      if (target)
+         printf("A%u cache reservations GMEM %u KiB, SYSMEM %u KiB\n",
+                model, (full - usable) / 1024, minimum / 1024);
+      const unsigned opts[] = {0, 810, 829};
+      for (unsigned opt = 0; opt < ARRAY_SIZE(opts); ++opt) {
+         selected = opts[opt];
+         for (unsigned j = 0; j < 2; ++j) {
+            uint64_t id = chip | (j ? UINT64_C(0xa12300000000) : 0);
+            int active = target && selected == model;
+            const unsigned small = full - 4096;
+            assert(radix_gmem_policy(id, info, full, full) == 0);
+            assert(radix_gmem_policy(id, info, full + 4096, full + 4096) == 0);
+            assert(radix_gmem_policy(id, info, full, small) == 0);
+            assert(radix_gmem_policy(id, info, small, small) == active);
+            assert(radix_gmem_policy(id, info, minimum, minimum) == active);
+            assert(radix_gmem_policy(id, info, minimum - 1, minimum - 1) == (target ? -1 : 0));
+            assert(radix_gmem_policy(id, info, 0, 0) == (target ? -1 : 0));
+            assert(radix_gmem_policy(id, info, UINT64_MAX, full) == (target ? -1 : 0));
+            assert(radix_gmem_policy(id, info, small, full) == (target ? -1 : 0));
+            checks += 9;
+         }
+      }
+   }
+   assert(!radix_gmem_policy(0x44030a01, lookup(0x44030a00), 0, 0));
+   assert(!radix_gmem_policy(0x44041430, NULL, 0, 0));
+   assert(!radix_gmem_policy(0x44051431, NULL, 0, 0));
+   printf("%u KGSL capacity and model option checks passed\n", checks + 3);
+}
+
 static struct ir3_shader *
 // PARSE
 static type_t
@@ -114,14 +175,24 @@ check_pair(struct ir3_compiler *c, const char *source, opc_t producer, bool addr
 int main(void)
 {
    check_devices();
-   /* Establish an A8xx control, not a prediction for A845/A850. */
+   check_gmem();
+   /* Exercise CAT4 on each registered chip. Never substitute a
+    * different model for missing compiler tables. */
+   for (unsigned i = 0; i < ARRAY_SIZE(expected); ++i) {
+      struct fd_dev_id chip = {.chip_id = expected[i].chip};
+      struct ir3_compiler *control = ir3_compiler_create(NULL, &chip, lookup(chip.chip_id),
+                                                        &(struct ir3_compiler_options){});
+      assert(control && control->gen == 8);
+      assert(!ir3_supports_rpt(control, OPC_RCP));
+      assert(ir3_supports_rpt(control, OPC_RSQ) && ir3_supports_rpt(control, OPC_LOG2));
+      assert(!ir3_supports_rpt(control, OPC_DP2ACC) && !ir3_supports_rpt(control, OPC_DP4ACC));
+      assert(!control->info->props.has_dp2acc);
+      ir3_compiler_destroy(control);
+   }
+   printf("%u registered A8xx IR3 repeat controls passed\n", (unsigned)ARRAY_SIZE(expected));
    struct fd_dev_id id = { .chip_id = 0x44050001 };
    struct ir3_compiler *c = ir3_compiler_create(NULL, &id, fd_dev_info_raw(&id),
                                                &(struct ir3_compiler_options){});
-   assert(c && c->gen == 8);
-   assert(!ir3_supports_rpt(c, OPC_RCP));
-   assert(ir3_supports_rpt(c, OPC_RSQ) && ir3_supports_rpt(c, OPC_LOG2));
-   assert(!ir3_supports_rpt(c, OPC_DP2ACC) && !ir3_supports_rpt(c, OPC_DP4ACC));
    nir_tex_instr query = {.dest_type = nir_type_uint32};
    assert(get_tex_dest_type(&query) == TYPE_U32);
    query.dest_type = nir_type_uint16;

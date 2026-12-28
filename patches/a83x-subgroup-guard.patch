@@ -1,0 +1,59 @@
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -6358,11 +6358,14 @@ ir3_compile_shader_nir(struct ir3_compiler *compiler,
+    /* Extra packets can cause repeated VS invocations. Record eligibility
+     * only, without changing IR, scheduling or generated instructions.
+     */
+-   if (so->type == MESA_SHADER_VERTEX && compiler->dev_id) {
++   so->radix_packet_safe = false;
++   if ((so->type == MESA_SHADER_VERTEX || so->type == MESA_SHADER_FRAGMENT) &&
++       compiler->dev_id) {
+       const uint32_t chip = compiler->dev_id->chip_id;
+       if (chip == 0x44050000 || chip == 0x44050001 || chip == 0x44050100)
+-         so->has_no_side_effects = !ctx->s->info.writes_memory &&
+-                                   !ctx->s->info.uses_wide_subgroup_intrinsics;
++         so->radix_packet_safe =
++            !ctx->s->info.writes_memory && !ctx->s->info.uses_wide_subgroup_intrinsics &&
++            !BITSET_TEST(ctx->s->info.system_values_read, SYSTEM_VALUE_SUBGROUP_INVOCATION);
+    }
+ 
+    if (so->type == MESA_SHADER_FRAGMENT) {
+diff --git a/src/freedreno/ir3/ir3_shader.h b/src/freedreno/ir3/ir3_shader.h
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -892,6 +892,8 @@ struct ir3_shader_variant {
+ 
+    bool empty;
+    bool has_no_side_effects;
++   /* Only true after positive VS/FS packet-split eligibility checks. */
++   bool radix_packet_safe;
+    bool has_no_ds_effects;
+ 
+    /* Are we using split or merged register file? */
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9730,8 +9730,8 @@ radix_can_split(const tu_cmd_buffer *cmd, uint32_t count,
+       return false;
+    const auto *vs = s.shaders[MESA_SHADER_VERTEX]->variant;
+    const auto *fs = s.shaders[MESA_SHADER_FRAGMENT]->variant;
+-   return vs && fs && vs->has_no_side_effects && !vs->stream_output.num_outputs &&
+-          fs->has_no_side_effects && !fs->reads_primid;
++   return vs && fs && vs->radix_packet_safe && fs->radix_packet_safe &&
++          !vs->stream_output.num_outputs && fs->has_no_side_effects && !fs->reads_primid;
+ }
+ 
+ template <chip CHIP>
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -133,7 +133,7 @@ tu_device_get_cache_uuid(struct tu_physical_device *device, void *uuid)
+       return -1;
+ 
+    if (device->radix_split_indexed)
+-      _mesa_blake3_update(&ctx, "radix-split-v1", sizeof("radix-split-v1"));
++      _mesa_blake3_update(&ctx, "radix-split-v2", sizeof("radix-split-v2"));
+    if (device->a840_tex_helpers)
+       _mesa_blake3_update(&ctx, "a840_tex_helpers", 16);
+    _mesa_blake3_update(&ctx, &chip_id, sizeof(chip_id));

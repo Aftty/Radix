@@ -30,7 +30,7 @@ class AndroidELF(unittest.TestCase):
     def test_layout_markers(self):
         from scripts.package import verify_layout
         markers = [b'Radix/A840 via=%s hal=%d pitch=%llu result=%s',
-                   b'AIMapper_loadIMapper', b'mapper5', b'linear-only', b'gmsm']
+                   b'AIMapper_loadIMapper', b'mapper5', b'linear-only', b'gmsm-8998']
         verify_layout(b'\0'.join(markers))
         for marker in markers:
             with self.assertRaises(ValueError):

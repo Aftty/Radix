@@ -9,13 +9,13 @@ enum chip { A8XX = 8 };
 enum { MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT, MESA_SHADER_GEOMETRY,
        MESA_SHADER_TESS_CTRL, MESA_SHADER_TESS_EVAL };
 struct variant {
-   bool has_no_side_effects = true, reads_primid = false;
+   bool radix_packet_safe = true, has_no_side_effects = true, reads_primid = false;
    struct { unsigned num_outputs; } stream_output{};
 };
 struct shader { struct variant *variant; };
 struct tu_cs { std::vector<uint32_t> words; };
 struct info { struct { bool indirect_draw_wfm_quirk; } props; };
-struct physical { bool radix_split_indexed; struct info *info; };
+struct physical { bool radix_split_indexed; struct info *info; bool radix_short_gmem_sysmem; };
 struct device { physical *physical_device; };
 struct tu_cmd_buffer {
    struct device *device;
@@ -32,7 +32,8 @@ struct tu_cmd_buffer {
       uint64_t index_va;
       uint32_t max_index_count, radix_active_queries;
       bool predication_active, sw_multiview, pipeline_has_tess;
-      struct { bool xfb_used; } rp;
+      struct { bool xfb_used, sysmem_single_prim_mode; const char *force_render_mode_reason; } rp;
+      struct pass_info { bool has_fdm, has_msrtss; } *pass;
       struct { uint32_t view_mask; } vk_mv;
    } state;
 };
@@ -58,6 +59,14 @@ static uint32_t vs_params_offset(tu_cmd_buffer *) { return 8; }
 static uint32_t calls, total;
 template<chip> static void tu6_draw_common(tu_cmd_buffer *, tu_cs *, bool indexed, uint32_t size)
 { assert(indexed); ++calls; total = size; }
+
+#define TU_DEBUG(flag) force_gmem
+static int choose(tu_cmd_buffer *cmd, bool force_gmem)
+{
+// MODE
+   return -1; // Mesa selection
+}
+#undef TU_DEBUG
 
 // PARAMS
 static std::vector<ir3_driver_params_vs> params;
@@ -91,6 +100,19 @@ int main()
    device device{&phys};
    tu_cmd_buffer cmd{};
    cmd.device = &device;
+   decltype(cmd.state)::pass_info pass{};
+   cmd.state.pass = &pass;
+   for (unsigned i = 0; i < 32; ++i) {
+      phys.radix_short_gmem_sysmem = i & 1;
+      pass.has_fdm = i & 2;
+      pass.has_msrtss = i & 4;
+      cmd.state.rp.sysmem_single_prim_mode = i & 8;
+      assert(choose(&cmd, i & 16) == ((i & 16) ? 0 : (i == 1 ? 1 : -1)));
+   }
+   cmd.state.rp = {};
+   pass = {};
+   phys.radix_short_gmem_sysmem = false;
+   printf("32 GMEM pass exclusions and explicit mode checks passed\n");
    cmd.state.index_va = 0x123456789ULL;
    cmd.state.max_index_count = UINT32_MAX;
    auto &ia = cmd.vk.dynamic_graphics_state.ia;
@@ -128,7 +150,7 @@ int main()
                      &cmd.state.sw_multiview, &f.reads_primid}) {
       *flag = true; check(); *flag = false;
    }
-   for (auto flag : {&v.has_no_side_effects, &f.has_no_side_effects, &phys.radix_split_indexed}) {
+   for (auto flag : {&v.radix_packet_safe, &f.radix_packet_safe, &f.has_no_side_effects, &phys.radix_split_indexed}) {
       *flag = false; check(); *flag = true;
    }
    ia.primitive_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; check();

@@ -42,7 +42,7 @@ def verify_elf(data):
 
 def verify_layout(data):
     markers = (b'Radix/A840 via=%s hal=%d pitch=%llu result=%s', b'AIMapper_loadIMapper',
-               b'mapper5', b'linear-only', b'gmsm')
+               b'mapper5', b'linear-only', b'gmsm-8998')
     check(all(marker in data for marker in markers), "Android layout policy missing")
 
 
@@ -107,7 +107,7 @@ def main(work, out, dest):
     check(thanks, "Missing credit line")
     metadata = dict(schemaVersion=1, name=name, author="Aftty", vendor="Mesa",
                     description=f"Adreno 8xx experimental driver (Turnip, ARM64/KGSL). {thanks}",
-                    packageVersion="4", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
+                    packageVersion="6", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
     files = {
         LIB: verify(work, out / LIB),
         "meta.json": (json.dumps(metadata, indent=2) + "\n").encode(),

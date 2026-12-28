@@ -140,6 +140,13 @@
     "summary": "Optional custom-loader AHB allocation with TU_A840_UBWC_REQUEST=1, QCOM GPU-only probe and normal retry."
   },
   {
+    "file": "a840-import-validation.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Reprobe Mapper 5 on imports, validate FourCC and the msm8998 handle, and distinguish uncompressed tiling from LINEAR."
+  },
+  {
     "file": "a8xx-ids.patch",
     "targets": [
       "android"
@@ -152,5 +159,19 @@
       "android"
     ],
     "summary": "Opt-in TU_A83X_CP2077_SPLIT=1 for eligible Cyberpunk2077.exe direct indexed triangle lists only."
+  },
+  {
+    "file": "a810-a829-gmem.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Check A810 and A829 KGSL cache capacity. Opt in to SYSMEM on confirmed capacity shortfall per model."
+  },
+  {
+    "file": "a83x-subgroup-guard.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Exclude both vertex and fragment shaders with subgroup dependencies from the A830/831 split experiment."
   }
 ]
