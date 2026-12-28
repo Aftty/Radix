@@ -93,13 +93,18 @@ def notices(work):
 def main(work, out, dest):
     version = (ROOT / "VERSION").read_text().strip()
     name = "Radix v" + version
+    # The short thank-you also appears in loaders that show meta.json.
+    credits = (ROOT / "CREDITS.txt").read_bytes()
+    thanks = credits.decode("utf-8").partition("\n")[0].strip()
+    check(thanks, "Missing credit line")
     metadata = dict(schemaVersion=1, name=name, author="Aftty", vendor="Mesa",
-                    description="Radix Adreno 840 Android buffer layout test (Mesa Turnip, ARM64 / KGSL)",
+                    description=f"Adreno 840 buffer layout test (Turnip, ARM64/KGSL). {thanks}",
                     packageVersion="3", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
     files = {
         LIB: verify(work, out / LIB),
         "meta.json": (json.dumps(metadata, indent=2) + "\n").encode(),
         "NOTICE": (ROOT / "NOTICE").read_bytes(),
+        "CREDITS.txt": credits,
         "BUILD.txt": (json.dumps({"upstream": json.loads((ROOT / "upstream.json").read_text()),
                                   "version": version,
                                   "patches": {n: hashlib.sha256((ROOT / "patches" / n).read_bytes()).hexdigest()

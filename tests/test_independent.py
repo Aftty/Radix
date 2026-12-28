@@ -29,6 +29,15 @@ class IndependentBuild(unittest.TestCase):
             for marker in ('dd-turnip', 'droid-deck', 'droiddeck', 'dd_version'):
                 self.assertNotIn(marker, source, f.name)
 
+    def test_project_credits(self):
+        for name in ('README.md', 'NOTICE', 'CREDITS.txt'):
+            body = (ROOT / name).read_text(encoding='utf-8')
+            for project in ('Droid-Deck', 'DD-Turnip'):
+                self.assertIn(project, body, name)
+        line = (ROOT / 'CREDITS.txt').read_text(encoding='utf-8').splitlines()[0]
+        self.assertIn('DD-Turnip', line)
+        self.assertIn('Droid-Deck', line)
+
     def test_bad_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

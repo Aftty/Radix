@@ -8,7 +8,7 @@ GPL version 3 only, without warranty. The original notices, licenses and
 terms of Mesa, Expat and the toolchain components remain in effect.
 
 Corresponding source distributed alongside this test build
-Radix-v1.0.0-r2-source.tar.xz
+Radix-v1.0.0-r2-credits-source.tar.xz
 The archive contains the pristine Mesa tree, Expat source and Meson wrap
 patch, all applied patches, tests, build and packaging scripts. Consult
 README.md for the build procedure and LICENSE for the GPL terms.
@@ -20,6 +20,11 @@ Inputs
   The Android package also contains Mesa notices and license texts.
 - Expat 2.5.0 with Meson WrapDB 2.5.0-3, see the packaged COPYING and
   LICENSE.build files. NDK r26d license notices accompany the binary.
+
+Acknowledgments
+Special thanks to the Droid-Deck team and all DD-Turnip contributors.
+Their Android patches and build scripts made the first release of Radix
+possible. See CREDITS.txt for the project links and acknowledgments.
 
 Project history
 The earlier v1.0.0 release dated 2026-12-27 incorporated contributions

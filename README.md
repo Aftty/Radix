@@ -2,11 +2,21 @@
 
 Android ARM64 Vulkan test driver for Adreno 840. Radix applies its own patch set directly to a pinned Mesa Turnip tree and builds the KGSL driver with the Android NDK. This revision is a private test candidate. The published v1.0.0 is a separate build.
 
+## Credits
+
+Special thanks to the [Droid-Deck team](https://github.com/Droid-Deck/Drivers) and everyone who contributed to [DD-Turnip](https://github.com/Droid-Deck/Drivers/releases/tag/DD-Turnip-v1.9.0). Your Android patches and build scripts made the first release of Radix possible.
+
+DD-Turnip을 만든 Droid-Deck 팀과 모든 기여자분들께 감사드립니다. 여러분이 공개한 Android 패치와 빌드 스크립트 덕분에 Radix의 첫 버전을 출시할 수 있었습니다.
+
+Thank you to the Mesa and Freedreno developers for continuing to build and maintain Turnip. See [the credits](CREDITS.txt) and [project history](NOTICE).
+
 ## 설치와 확인
+
+이번 패키지는 기존 r2에 감사 문구를 추가한 버전입니다. 드라이버 바이너리와 설정은 동일하므로 기존 r2 사용자는 다시 설치할 필요가 없습니다.
 
 1. 앱에서 사용하던 정상 드라이버를 보관하세요. 기존 공개본 v1.0.0과 이번 시험판은 구분됩니다.
 2. Android 11 이상 ARM64 환경에서 사용자 Vulkan 드라이버를 지원하는 앱의 드라이버 가져오기 메뉴를 여세요.
-3. **Radix-v1.0.0-r2-Android.zip**을 압축 그대로 선택하세요. 소스 압축 파일은 개발용입니다.
+3. **Radix-v1.0.0-r2-credits-Android.zip**을 압축 그대로 선택하세요. 소스 압축 파일은 개발용입니다.
 4. **Radix v1.0.0-r2**를 선택하고 앱을 완전히 종료한 뒤 다시 시작하세요. 첫 실행은 별도 옵션 없이 진행하세요.
 5. 앱에서 Vulkan 정보를 표시한다면 driverInfo에 표시된 **Radix 1.0.0-r2**를 확인하세요. GPU 이름에는 Turnip이 남아 있습니다. 검은 화면, 색상 깨짐, 강제 종료가 생기면 기존 드라이버로 돌아가세요.
 
@@ -55,15 +65,15 @@ Use Android 11+ (API 30), an ARM64 process, a compatible KGSL kernel and an app 
 The source tarball includes clean Mesa sources and both Expat wrap inputs. On Linux x86-64 use Android NDK r26d, Python 3.10+, Meson (tested with 1.13.1), Ninja, Mako, PyYAML, packaging, Git, pkg-config, binutils, flex, bison, m4, glslangValidator, host C and C++17 compilers, and host zlib headers. The extra native layout test uses Mesa's Freedreno tools build with no Vulkan driver enabled. lxml enables extra XML checks. Install these tools before going offline.
 
 ```sh
-tar -xf Radix-v1.0.0-r2-source.tar.xz
-cd Radix-v1.0.0-r2
+tar -xf Radix-v1.0.0-r2-credits-source.tar.xz
+cd Radix-v1.0.0-r2-credits
 export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
 BUILD_JOBS=4 bash build.sh
 ```
 
 For a checkout without the sources directory, run `bash scripts/fetch.sh` once with Git and curl available. The fetch script downloads the pinned Mesa revision and Expat inputs. A source archive already has these files. `upstream.json` records the source tree digest, Mesa revision, NDK revision and target API. Preserve symlinks and executable bits when extracting on Linux.
 
-The output is `dist/Radix-v1.0.0-r2-Android.zip`. The build checks the input tree, wrap files, patch order and reversal, host-side tests, Android HAL symbol, imported library versions, 16 KiB ELF segment alignment and ZIP integrity. The ZIP contains a single ARM64 library, meta.json, BUILD.txt with patch digests, license texts and notices. To check a download place the ZIP and the source archive next to the supplied checksum file and run `sha256sum -c Radix-v1.0.0-r2-SHA256SUMS.txt`.
+The output is `dist/Radix-v1.0.0-r2-Android.zip`. The download uses the filename `Radix-v1.0.0-r2-credits-Android.zip` to distinguish the new credits from the earlier package. The Vulkan library and driver version are identical. The build checks the input tree, wrap files, patch order and reversal, host-side tests, Android HAL symbol, imported library versions, 16 KiB ELF segment alignment and ZIP integrity. The ZIP contains a single ARM64 library, meta.json, BUILD.txt with patch digests, license texts and notices. To check a download place the ZIP and the source archive next to the supplied checksum file and run `sha256sum -c Radix-v1.0.0-r2-credits-SHA256SUMS.txt`.
 
 ## Validation and limits
 

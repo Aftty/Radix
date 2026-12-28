@@ -1,0 +1,15 @@
+Special thanks to the Droid-Deck team and all DD-Turnip contributors.
+
+Your Android patches and build scripts made the first release of Radix
+possible. Thank you for sharing that work with the community.
+
+DD-Turnip v1.9.0
+https://github.com/Droid-Deck/Drivers/releases/tag/DD-Turnip-v1.9.0
+
+DD-Turnip을 만든 Droid-Deck 팀과 모든 기여자분들께 감사드립니다.
+여러분이 공개한 Android 패치와 빌드 스크립트 덕분에 Radix의 첫 버전을
+출시할 수 있었습니다.
+
+Thank you to the Mesa and Freedreno developers who build and maintain
+Turnip, the Vulkan driver at the heart of Radix.
+https://gitlab.freedesktop.org/mesa/mesa
