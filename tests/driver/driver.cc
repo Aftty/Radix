@@ -164,6 +164,25 @@ static void sets_compute(Vk &vk)
    vk.submit({c});
 }
 
+static void compute_shader(Vk &vk, const std::string &name)
+{
+   Sets s(vk);
+   VkPipelineLayout l = s.layout(2, {0, 1});
+   VkPipeline p = vk.compute((name + ".comp").c_str(), l);
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   s.bind(c, l, {0, 1});
+   s.dispatch(c, p, 1);
+   vk.end(c);
+   vk.submit({c});
+   VkPhysicalDeviceProperties props;
+   vk.fn<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties")(vk.phys, &props);
+   printf("cache ");
+   for (uint8_t b : props.pipelineCacheUUID)
+      printf("%02x", b);
+   printf("\n");
+}
+
 // The same with a graphics pipeline, linked from libraries if `libs`. The
 // libraries only know their own set when `independent`, and the final pipeline
 // gets no layout.
@@ -347,6 +366,8 @@ int main(int argc, char **argv)
       sets_compute(vk);
    else if (s == "reclaim")
       reclaim(vk);
+   else if (s.rfind("wrap", 0) == 0)
+      compute_shader(vk, s);
    else if (s == "sets-graphics")
       sets_graphics(vk, false, false);
    else if (s == "sets-library")

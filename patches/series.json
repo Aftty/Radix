@@ -194,5 +194,12 @@
       "android"
     ],
     "summary": "Free a command stream buffer after 16 recordings that needed a quarter of it or less. TU_CS_RECLAIM=0 disables this. Recover from a failed first allocation"
+  },
+  {
+    "file": "ir3-ssbo-offset-wrap.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "experiment, off by default: wrap 32-bit SSBO byte offsets at 4 GiB (TU_SSBO_OFFSET_WRAP=1)"
   }
 ]

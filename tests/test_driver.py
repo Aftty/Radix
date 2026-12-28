@@ -26,7 +26,10 @@ SHADERS = [('full.vert', 'full.vert', ()), ('color.frag', 'color.frag', ()),
            ('sets012.comp', 'sets.comp', ('A=0', 'B=1', 'C=2')),
            ('sets039.comp', 'sets.comp', ('A=0', 'B=3', 'C=9', 'D=4')),
            ('sets1.vert', 'sets.vert', ('B=1',)), ('sets9.vert', 'sets.vert', ('B=9',)),
-           ('sets0.frag', 'sets.frag', ('A=0',))]
+           ('sets0.frag', 'sets.frag', ('A=0',)),
+           *((f'wrap{n}.comp', 'wrap.comp', (f'TYPE={t}', f'INDEX={i}', f'MEMBER={m}'))
+             for n, t, i, m in (('4', 'uint', '0x40000003u', ''), ('12', 'Three', '0x15555556u', '.a'),
+                                ('64', 'uint64_t', '0x20000001u', ''), ('dyn', 'uint', 'dst.value[0]', '')))]
 OPTIONS = {'buildtype': 'debugoptimized', 'platforms': '', 'glx': 'disabled', 'egl': 'disabled',
            'gallium-drivers': '', 'vulkan-drivers': 'freedreno', 'freedreno-kmds': 'msm',
            'tools': 'freedreno,drm-shim', 'llvm': 'disabled', 'gbm': 'disabled', 'opengl': 'false',
@@ -53,13 +56,13 @@ def build(mesa, out):
 class Draw(dict):
     """Registers at a draw or dispatch, with the packets and shader
     instructions since the previous one."""
-    def __init__(self, regs, count, packets, bases):
+    def __init__(self, regs, count, packets, bases, code):
         super().__init__(regs)
-        self.count, self.packets, self.bases = count, packets, bases
+        self.count, self.packets, self.bases, self.code = count, packets, bases, code
 
 
 def parse(text):
-    regs, packets, bases, draws, draw = {}, [], set(), [], None
+    regs, packets, bases, code, draws, draw = {}, [], set(), [], [], None
     for line in text.splitlines():
         opcode = re.match(r'\s+opcode: (CP_\w+)', line)
         reg = re.match(r'\s+([A-Z][A-Z0-9_]+(?:\[\w+\])?(?:[.]\w+)?): (.*)', line)
@@ -68,14 +71,15 @@ def parse(text):
             packets.append(opcode[1])
             draw = opcode[1] if opcode[1].startswith(('CP_DRAW_', 'CP_EXEC_CS')) else None
             if draw and draw != 'CP_DRAW_INDX_OFFSET' and draw != 'CP_EXEC_CS':
-                draws.append(Draw(regs, 0, packets, bases))
-                packets, bases, draw = [], set(), None
+                draws.append(Draw(regs, 0, packets, bases, code))
+                packets, bases, code, draw = [], set(), [], None
         elif count and draw:
-            draws.append(Draw(regs, int(count[1] or count[2], 0), packets, bases))
-            packets, bases, draw = [], set(), None
+            draws.append(Draw(regs, int(count[1] or count[2], 0), packets, bases, code))
+            packets, bases, code, draw = [], set(), [], None
         elif reg:
             regs[reg[1]] = reg[2]
         elif re.match(r'\s+:\d:', line):
+            code.append(line.partition('] ')[2])
             bases |= {int(n) for n in re.findall(r'[.]base(\d)', line)}
     return draws
 
@@ -166,6 +170,27 @@ def sets(run, chip):
         check(draw.bases == {0, 1}, f'{chip} {mode}: shader sets {draw.bases}')
 
 
+def wrap(run, chip):
+    """Element which a constant index beyond 4 GiB reads."""
+    def element(draw):
+        values = {}
+        for ins in draw.code:
+            if m := re.search(r'mov[.]u32u32 (r\d+[.]\w), (0x\w+|\d+)$', ins):
+                values[m[1]] = int(m[2], 0)
+            elif m := re.search(r'(?:isam|ldib)[^ ]*base1\S* (?:\S+\))?r\S+, (r\d+[.]\w)(?:[+](\d+))?,', ins):
+                return values[m[1]] + int(m[2] or 0)
+        raise AssertionError(f'{chip}: no load in {draw.code}')
+
+    for name, index in (('wrap4', 3), ('wrap12', 2), ('wrap64', 2)):
+        off, on = (run(name, chip, TU_SSBO_OFFSET_WRAP=v) for v in '01')
+        check(element(off[0][-1]) == 0x40000000 + index, f'{chip} {name}: default')
+        check(element(on[0][-1]) == index, f'{chip} {name}: wrap')
+        check(off[1] != on[1], f'{chip}: the pipeline cache UUID does not depend on the option')
+    off, on = (run('wrapdyn', chip, TU_SSBO_OFFSET_WRAP=v)[0][-1].code for v in '01')
+    masks = [[i for i in c if re.search(r'(and|shl|shr)[.]b', i)] for c in (off, on)]
+    check(len(masks[1]) > len(masks[0]), f'{chip}: no mask for a dynamic index {on}')
+
+
 def reclaim(run, chip):
     # Autotune waits for fences that only a GPU writes, so its pool would grow.
     def measure(**env):
@@ -181,7 +206,7 @@ def reclaim(run, chip):
     check(on['failures'] >= 3, f'{chip}: no allocation failed')
 
 
-CHECKS = [blend, indirect, sets, reclaim]
+CHECKS = [blend, indirect, sets, wrap, reclaim]
 
 
 def main(mesa, out):

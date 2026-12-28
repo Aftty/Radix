@@ -1,0 +1,61 @@
+diff --git a/src/freedreno/ir3/ir3_compiler.h b/src/freedreno/ir3/ir3_compiler.h
+--- a/src/freedreno/ir3/ir3_compiler.h
++++ b/src/freedreno/ir3/ir3_compiler.h
+@@ -53,6 +53,12 @@ struct ir3_compiler_options {
+     */
+    bool keep_s2en_helpers;
+ 
++   /* Compute SSBO offsets in bytes until the access is lowered. Offsets then
++    * wrap at 4 GiB like a 32-bit byte offset does, instead of being out of
++    * bounds.
++    */
++   bool ssbo_offset_wrap;
++
+    /* If base_vertex should be lowered in nir */
+    bool lower_base_vertex;
+ 
+diff --git a/src/freedreno/ir3/ir3_nir_lower_io_offsets.c b/src/freedreno/ir3/ir3_nir_lower_io_offsets.c
+--- a/src/freedreno/ir3/ir3_nir_lower_io_offsets.c
++++ b/src/freedreno/ir3/ir3_nir_lower_io_offsets.c
+@@ -430,7 +430,7 @@ ir3_nir_max_offset_shift(nir_intrinsic_instr *intr, const void *data)
+    switch (deref->modes) {
+    case nir_var_mem_ssbo:
+       /* pre-a6xx ldgb/stgb derive a byte address from this source */
+-      if (compiler->gen < 6)
++      if (compiler->gen < 6 || compiler->options.ssbo_offset_wrap)
+          return 0;
+ 
+       /* SSBO accesses can be up to dword shifted for 32-bit accesses. Request
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -112,6 +112,8 @@ tu_physical_device_compiler_options_init(struct tu_physical_device *device,
+     */
+    device->compiler_options.no_multi_pos = TU_DEBUG(NOMULTIPOS);
+    device->compiler_options.compute_round_robin = TU_DEBUG(COMPUTE_ROUND_ROBIN);
++   device->compiler_options.ssbo_offset_wrap =
++      debug_get_bool_option("TU_SSBO_OFFSET_WRAP", false);
+ }
+ 
+ static int
+@@ -3174,6 +3176,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+          .storage_16bit = physical_device->info->props.storage_16bit,
+          .storage_8bit = physical_device->info->props.storage_8bit,
+          .keep_s2en_helpers = physical_device->a840_tex_helpers,
++         .ssbo_offset_wrap = physical_device->compiler_options.ssbo_offset_wrap,
+          .shared_push_consts = !TU_DEBUG(PUSH_CONSTS_PER_STAGE),
+          .uche_trap_base = physical_device->uche_trap_base,
+          .lower_draw_id = physical_device->info->chip >= A8XX,
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -189,7 +189,8 @@ struct tu_physical_device
+       bool allow_oob_indirect_ubo_loads : 1;
+       bool no_multi_pos : 1;
+       bool compute_round_robin : 1;
+-      uint32_t padding : 27;
++      bool ssbo_offset_wrap : 1;
++      uint32_t padding : 26;
+    } compiler_options;
+ 
+    struct {
