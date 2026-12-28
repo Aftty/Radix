@@ -457,6 +457,44 @@ int main()
          reject(0, linear);
          reject(0, ubwc);
       }
+      // Same byte count does not make 8:8:8:8 and 10:10:10:2 interchangeable.
+      // Even a short legacy handle must not supply a compression decision.
+      ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+      anb.format = HAL_PIXEL_FORMAT_RGBA_1010102;
+      words[0] = 0x676d736d; words[1] = 1 << 27;
+      handle->numInts = 2;
+      reject();
+      handle->numInts = 3; words[0] = 0;
+      const struct { VkFormat vk; int hal; } formats[] = {
+         {VK_FORMAT_R8G8B8A8_UNORM, HAL_PIXEL_FORMAT_RGBA_8888},
+         {VK_FORMAT_R8G8B8A8_SRGB, HAL_PIXEL_FORMAT_RGBA_8888},
+         {VK_FORMAT_B8G8R8A8_UNORM, HAL_PIXEL_FORMAT_BGRA_8888},
+         {VK_FORMAT_B8G8R8A8_SRGB, HAL_PIXEL_FORMAT_BGRA_8888},
+         {VK_FORMAT_A2B10G10R10_UNORM_PACK32, HAL_PIXEL_FORMAT_RGBA_1010102},
+         {VK_FORMAT_R5G6B5_UNORM_PACK16, HAL_PIXEL_FORMAT_RGB_565},
+         {VK_FORMAT_R16G16B16A16_SFLOAT, HAL_PIXEL_FORMAT_RGBA_FP16},
+      };
+      resize(32 << 20);
+      for (const auto &format : formats) {
+         ci.format = format.vk;
+         for (int hal : {HAL_PIXEL_FORMAT_RGBA_8888, HAL_PIXEL_FORMAT_RGBX_8888,
+                         HAL_PIXEL_FORMAT_BGRA_8888, HAL_PIXEL_FORMAT_RGBA_1010102,
+                         HAL_PIXEL_FORMAT_RGB_565, HAL_PIXEL_FORMAT_RGBA_FP16}) {
+            anb.format = hal;
+            pitch = anb.stride * (hal == HAL_PIXEL_FORMAT_RGBA_FP16 ? 8 :
+                                  hal == HAL_PIXEL_FORMAT_RGB_565 ? 2 : 4);
+            if (hal == format.hal || (hal == HAL_PIXEL_FORMAT_RGBX_8888 &&
+                                      format.hal == HAL_PIXEL_FORMAT_RGBA_8888)) {
+               expect(linear, 0, linear);
+               expect(ubwc, 0, ubwc);
+            } else {
+               reject(2);
+               reject(0, linear);
+               reject(0, ubwc);
+            }
+         }
+      }
+      pitch = 7680;
       ci.format = VK_FORMAT_R8G8B8A8_UNORM;
       anb.format = HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED; expect(unknown, 2);
       anb.format = HAL_PIXEL_FORMAT_RGBA_8888;
