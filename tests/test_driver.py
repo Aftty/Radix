@@ -9,6 +9,8 @@ nothing about the picture, speed or the KGSL backend.
 usage: python3 tests/test_driver.py MESA_DIR [BUILD_DIR]
 """
 from pathlib import Path
+import gzip
+import struct
 import os
 import re
 import subprocess
@@ -27,7 +29,7 @@ SHIM = 'src/freedreno/drm-shim/libfreedreno_noop_drm_shim.so'
 DUMP = 'src/freedreno/decode/cffdump'
 SHADERS = [('full.vert', 'full.vert', ()), ('color.frag', 'color.frag', ()),
            ('empty.comp', 'empty.comp', ()), ('mrt.frag', 'mrt.frag', ()),
-           ('prefetch.comp', 'prefetch.comp', ()),
+           ('prefetch.comp', 'prefetch.comp', ()), ('binding.vert', 'binding.vert', ()),
            ('sets023.comp', 'sets.comp', ('A=0', 'B=2', 'C=3')),
            ('sets012.comp', 'sets.comp', ('A=0', 'B=1', 'C=2')),
            ('sets039.comp', 'sets.comp', ('A=0', 'B=3', 'C=9', 'D=4')),
@@ -113,7 +115,7 @@ class Runner:
         subprocess.run(['c++', '-std=c++17', '-O1', '-Wall', '-I', mesa / 'include',
                         HERE / 'driver.cc', '-o', self.exe, '-ldl', '-rdynamic'], check=True)
 
-    def __call__(self, scenario, chip, dump=True, **env):
+    def __call__(self, scenario, chip, dump=True, memory=None, **env):
         with tempfile.TemporaryDirectory(dir=self.tmp) as out:
             env = dict(os.environ, FD_CHIP_ID=(CHIPS | EXTRA)[chip], MESA_SHADER_CACHE_DISABLE='true',
                        FD_RD_DUMP='enable' if dump else '', FD_RD_DUMP_PATH=out, LD_PRELOAD=str(self.build / SHIM), **env)
@@ -124,6 +126,8 @@ class Runner:
             for rd in sorted(Path(out).glob('*.rd')):
                 text = subprocess.run([self.build / DUMP, '--no-color', rd], check=True,
                                       capture_output=True).stdout.decode(errors='replace')
+                if memory is not None:
+                    memory.update(rd_buffers(rd))
                 draws += parse(text)
         return draws, run.stdout
 
@@ -286,7 +290,81 @@ def reclaim(run, chip):
     check(on['failures'] >= 3, f'{chip}: no allocation failed')
 
 
-CHECKS = [blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]
+def rd_buffers(path):
+    # Mesa redump.h and tu_queue.cc write RD_GPUADDR followed by RD_BUFFER_CONTENTS.
+    buffers = {}
+    with gzip.open(path) as f:
+        while header := f.read(8):
+            kind, size = struct.unpack('<II', header)
+            data = f.read(size)
+            check(len(data) == size, 'truncated command dump')
+            if kind == 3:
+                lo, length, hi = struct.unpack('<III', data)
+                base = (hi << 32) | lo
+            elif kind == 12:
+                check(size == length, 'incomplete BO')
+                buffers[base] = data
+    return buffers
+
+
+def bindings(run, chip):
+    def growth(mode, **env):
+        output = run('bindings-' + mode, chip, dump=False, TU_DEBUG='sysmem', **env)[1]
+        return int(re.search(r'^extra (\d+)$', output, re.M)[1])
+
+    a840 = chip.startswith('A840')
+    for mode in ('vb', 'ds'):
+        before = growth(mode, TU_A840_BATCH_BINDINGS='0')
+        after = growth(mode)
+        forced = growth(mode, TU_A840_BATCH_BINDINGS='1')
+        print(f'  {chip} {mode}: added live BO bytes {before} -> {after} (forced {forced})')
+        check(after == forced and (after < before if a840 else after == before),
+              f'{chip} {mode}: unexpected batching scope or allocation count')
+
+    if not a840:
+        return
+    # BO capacity grows in steps. A smaller table footprint need not cross
+    # an allocation boundary at every draw count.
+    before = growth('ds-long', TU_A840_BATCH_BINDINGS='0')
+    after = growth('ds-long')
+    print(f'  {chip} ds 8192: added live BO bytes {before} -> {after}')
+    check(after <= before, f'{chip}: increased dynamic BO use')
+    for mode in ('vb', 'ds'):
+        run('bindings-oom-' + mode, chip, dump=False, TU_DEBUG='sysmem')
+    for debug in ('sysmem', 'gmem'):
+        for option in ('0', '1'):
+            memory = {}
+            draws = run('bindings', chip, memory=memory, TU_DEBUG=debug,
+                        TU_A840_BATCH_BINDINGS=option)[0]
+            ctx = f'{chip} {debug} batch={option}'
+            gfx = app_draws(draws)
+            cs = [d for d in draws if 'CP_EXEC_CS' in d.packets]
+            check(set(gfx) == {3, 6, 9} and [d.count for d in cs] == [1, 2], ctx)
+            buf = int(gfx[3]['VFD_VERTEX_BUFFER[0].BASE'], 0) - 128
+
+            def descriptors(draw, stage, ubo, ssbo):
+                table = address(draw[f'SP_{stage}_BINDLESS_BASE[0x7].DESCRIPTOR'])
+                for base, data in memory.items():
+                    if base <= table and table + 128 <= base + len(data):
+                        # A8xx byte addresses. Ignore the upper descriptor control bits.
+                        actual = [struct.unpack_from('<Q', data, table - base + i)[0] & ((1 << 48) - 1)
+                                  for i in (0, 64)]
+                        check(actual == [buf + ubo, buf + ssbo], f'{ctx}: {stage} {actual}')
+                        return
+                raise AssertionError(f'{ctx}: missing descriptor storage')
+
+            for count, offset, size, stride in ((3, 128, 512, 16), (6, 384, 768, 32), (9, 384, 768, 16)):
+                d = gfx[count]
+                values = [int(d['VFD_VERTEX_BUFFER' + k], 0) for k in
+                          ('[0].BASE', '[0].SIZE', '[0].STRIDE', '[0x1].BASE', '[0x1].SIZE')]
+                check(values == [buf + offset, size, stride, buf + 1024, 2048], f'{ctx}: {values}')
+                check('VFD_VERTEX_BUFFER[0x7].BASE' not in d, f'{ctx}: reset VB leaked')
+                descriptors(d, 'GFX', 512, 256 if count == 3 else 768)
+            descriptors(cs[0], 'CS', 1536, 1792)
+            descriptors(cs[1], 'CS', 2048, 1792)
+
+
+CHECKS = [bindings, blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]
 
 
 def main(mesa, out):

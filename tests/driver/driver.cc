@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // usage: driver ICD SHADERS SCENARIO. See test_driver.py for the checks.
 #include "vk.h"
+#include <chrono>
 
 static const VkFormat COLOR = VK_FORMAT_R8G8B8A8_UNORM, DEPTH = VK_FORMAT_D32_SFLOAT;
 static const VkImageUsageFlags COLOR_USE = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
@@ -168,6 +169,120 @@ static void prefetch(Vk &vk)
    vk.fn<PFN_vkCmdDispatch>("vkCmdDispatch")(c, 1, 1, 1);
    vk.end(c);
    vk.submit({c});
+}
+
+// Separate API calls before one consumer. The input pointers go out of
+// scope before the draw. Both bind points share the layout, not the values.
+static void bindings(Vk &vk, const std::string &mode)
+{
+   auto pool = vk.descriptor_pool();
+   auto src = vk.set_layout(DYN, 1);
+   auto dst = vk.set_layout(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1);
+   auto layout = vk.layout({src, dst});
+   auto buf = vk.buffer(8192, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                              VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+   VkDescriptorSet sets[] = {
+      vk.descriptor_set(pool, src, DYN, 1, buf),
+      vk.descriptor_set(pool, dst, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1, buf),
+   };
+   auto color = vk.image(COLOR, COLOR_USE, VK_IMAGE_ASPECT_COLOR_BIT);
+   Vk::Gfx g;
+   g.color = COLOR;
+   g.layout = layout;
+   g.vs = "binding.vert";
+   g.fs = "sets0.frag";
+   g.vertex_input = true;
+   auto gfx = vk.graphics(g);
+   auto comp = vk.compute("prefetch.comp", layout);
+   auto c = vk.cmd();
+   auto vb = vk.fn<PFN_vkCmdBindVertexBuffers2>("vkCmdBindVertexBuffers2");
+   auto ds = vk.fn<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets");
+   auto bind_vb = [&](uint32_t slot, VkDeviceSize offset, VkDeviceSize size, VkDeviceSize stride) {
+      vb(c, slot, 1, &buf, &offset, &size, &stride);
+   };
+   auto bind_set = [&](VkPipelineBindPoint point, unsigned slot, uint32_t offset) {
+      ds(c, point, layout, slot, 1, &sets[slot], 1, &offset);
+   };
+   constexpr auto G = VK_PIPELINE_BIND_POINT_GRAPHICS, C = VK_PIPELINE_BIND_POINT_COMPUTE;
+   auto dispatch = vk.fn<PFN_vkCmdDispatch>("vkCmdDispatch");
+   auto draw = vk.fn<PFN_vkCmdDraw>("vkCmdDraw");
+
+   // Discard a pending table without any consumer.
+   vk.begin(c);
+   bind_vb(7, 64, 256, 16);
+   bind_set(C, 1, 256);
+   bind_set(G, 0, 512);
+   vk.end(c);
+   OK(vk.fn<PFN_vkResetCommandBuffer>("vkResetCommandBuffer")(c, VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT));
+
+   vk.begin(c);
+   vk.bind(c, comp, C);
+   bind_set(C, 0, 1536);
+   bind_set(C, 1, 1792);
+   vk.rendering(c, color, VK_NULL_HANDLE);
+   vk.bind(c, gfx);
+   bind_vb(0, 0, 1024, 16);
+   bind_set(G, 0, 0);
+   bind_set(G, 1, 256);
+   if (mode == "bindings") {
+      bind_vb(1, 1024, 2048, 16);
+      bind_vb(0, 128, 512, 16);
+      bind_set(G, 0, 512);
+      draw(c, 3, 1, 0, 0);
+      bind_vb(0, 384, 768, 32);
+      bind_set(G, 1, 768);
+      draw(c, 6, 1, 0, 0);
+      bind_vb(0, 384, 768, 16);
+      draw(c, 9, 1, 0, 0);
+      vk.end_rendering(c);
+      dispatch(c, 1, 1, 1);
+      bind_set(C, 0, 2048);
+      dispatch(c, 2, 1, 1);
+      vk.end(c);
+      vk.submit({c});
+      return;
+   }
+
+   const bool vertex = mode == "bindings-vb" || mode == "bindings-oom-vb";
+   const bool fail = mode == "bindings-oom-vb" || mode == "bindings-oom-ds";
+   if (fail)
+      kernel.fail_after = 0;
+   uint64_t before = kernel.bytes;
+   auto start = std::chrono::steady_clock::now();
+   const unsigned draws = mode == "bindings-ds-long" ? 8192 : 6000;
+   for (unsigned i = 0; i < draws; i++) {
+      if (vertex) {
+         for (unsigned j = 0; j < 8; j++)
+            bind_vb(j, 256 * ((i + j) % 8), 512, 16);
+      } else {
+         bind_set(G, 0, 256 * (i % 4));
+         bind_set(G, 1, 1024 + 256 * (i % 4));
+      }
+      draw(c, 3, 1, 0, 0);
+      if (fail && kernel.fail_after < 0)
+         break;
+   }
+   auto elapsed = std::chrono::steady_clock::now() - start;
+   vk.end_rendering(c);
+   if (fail) {
+      CHECK(kernel.fail_after < 0);
+      CHECK(vk.fn<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(c) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      OK(vk.fn<PFN_vkResetCommandBuffer>("vkResetCommandBuffer")(c, 0));
+      vk.begin(c);
+      vk.rendering(c, color, VK_NULL_HANDLE);
+      vk.bind(c, gfx);
+      bind_vb(0, 0, 256, 16);
+      bind_set(G, 0, 0);
+      bind_set(G, 1, 256);
+      draw(c, 3, 1, 0, 0);
+      vk.end_rendering(c);
+      vk.end(c);
+      vk.submit({c});
+      return;
+   }
+   vk.end(c);
+   printf("extra %llu\n", (unsigned long long)(kernel.bytes - before));
+   printf("ns %llu\n", (unsigned long long)std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
 }
 
 // Same descriptor layouts, different slot assignments. Exercise both orders
@@ -608,6 +723,9 @@ int main(int argc, char **argv)
       sets_cache(vk, s == "sets-cache-reverse");
    else if (s == "library-device" || s == "library-host")
       library_oom(vk, s == "library-host");
+   else if (s == "bindings" || s == "bindings-vb" || s == "bindings-ds" ||
+            s == "bindings-oom-vb" || s == "bindings-oom-ds" || s == "bindings-ds-long")
+      bindings(vk, s);
    else if (s == "prefetch")
       prefetch(vk);
    else if (s == "sets-limit")

@@ -236,5 +236,12 @@
       "android"
     ],
     "summary": "Omit two unsupported extension names from the Android device registry and keep all table indices stable"
+  },
+  {
+    "file": "a840-batch-bindings.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Batch A840 vertex buffer and dynamic descriptor uploads until the next draw or dispatch"
   }
 ]

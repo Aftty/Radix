@@ -1,0 +1,206 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -4717,6 +4717,7 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
+       cmd_buffer->descriptors[i].push_set.base.type = VK_OBJECT_TYPE_DESCRIPTOR_SET;
+       cmd_buffer->descriptors[i].max_sets_bound = 0;
+       cmd_buffer->descriptors[i].max_dynamic_offset_size = 0;
++      cmd_buffer->descriptors[i].dynamic_upload_pending = false;
+       cmd_buffer->descriptors[i].slots = (struct tu_set_slots) {};
+    }
+ 
+@@ -4984,6 +4985,26 @@ tu_cmd_end_dynamic_state(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    tu_cs_emit_draw_state(&cmd->draw_cs, TU_DRAW_STATE_DYNAMIC + id, cmd->state.dynamic_state[id]);
+ }
+ 
++/* Draw state may still be referenced by earlier draws. Allocate a new
++ * snapshot for each consumed change, never patch an existing IB in place.
++ */
++static void
++tu_upload_vertex_buffers(struct tu_cmd_buffer *cmd)
++{
++   struct tu_cs cs;
++   cmd->state.vertex_buffers.size = 4 * cmd->state.max_vbs_bound;
++   cmd->state.vertex_buffers.iova =
++      tu_cs_draw_state(&cmd->sub_cs, &cs, cmd->state.vertex_buffers.size).iova;
++
++   for (uint32_t i = 0; i < cmd->state.max_vbs_bound; i++) {
++      tu_cs_emit_regs(&cs,
++                      A6XX_VFD_VERTEX_BUFFER_BASE(i, .qword = cmd->state.vb[i].base),
++                      A6XX_VFD_VERTEX_BUFFER_SIZE(i, cmd->state.vb[i].size));
++   }
++
++   cmd->state.vb_upload_pending = false;
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ tu_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+                          uint32_t firstBinding,
+@@ -4994,7 +5015,6 @@ tu_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+                          const VkDeviceSize *pStrides)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+-   struct tu_cs cs;
+ 
+    cmd->state.max_vbs_bound = MAX2(
+       cmd->state.max_vbs_bound, firstBinding + bindingCount);
+@@ -5004,10 +5024,6 @@ tu_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+                                         pStrides);
+    }
+ 
+-   cmd->state.vertex_buffers.size = 4 * cmd->state.max_vbs_bound;
+-   cmd->state.vertex_buffers.iova =
+-      tu_cs_draw_state(&cmd->sub_cs, &cs, cmd->state.vertex_buffers.size).iova;
+-
+    for (uint32_t i = 0; i < bindingCount; i++) {
+       if (pBuffers[i] == VK_NULL_HANDLE) {
+          cmd->state.vb[firstBinding + i].base = 0;
+@@ -5020,11 +5036,13 @@ tu_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+       }
+    }
+ 
+-   for (uint32_t i = 0; i < cmd->state.max_vbs_bound; i++) {
+-      tu_cs_emit_regs(&cs,
+-                      A6XX_VFD_VERTEX_BUFFER_BASE(i, .qword = cmd->state.vb[i].base),
+-                      A6XX_VFD_VERTEX_BUFFER_SIZE(i, cmd->state.vb[i].size));
+-   }
++   /* Strides and buffer ranges are captured at bind time. Only the
++    * serialization of the complete table can wait until the next draw.
++    */
++   if (cmd->device->physical_device->a840_batch_bindings)
++      cmd->state.vb_upload_pending = true;
++   else
++      tu_upload_vertex_buffers(cmd);
+ 
+    cmd->state.dirty |= TU_CMD_DIRTY_VERTEX_BUFFERS;
+ }
+@@ -5235,6 +5253,29 @@ tu_dirty_desc_sets(struct tu_cmd_buffer *cmd,
+    }
+ }
+ 
++/* The descriptor bytes, including dynamic offsets, are owned by this
++ * command buffer. Graphics and compute have independent pending copies.
++ */
++static VkResult
++tu_upload_dynamic_descriptors(struct tu_cmd_buffer *cmd,
++                              struct tu_descriptor_state *state)
++{
++   struct tu_cs_memory mem;
++   VkResult result =
++      tu_cs_alloc(&cmd->sub_cs,
++                  state->max_dynamic_offset_size / (4 * FDL6_TEX_CONST_DWORDS),
++                  FDL6_TEX_CONST_DWORDS, &mem);
++   if (result != VK_SUCCESS) {
++      vk_command_buffer_set_error(&cmd->vk, result);
++      return result;
++   }
++
++   memcpy(mem.map, state->dynamic_descriptors, state->max_dynamic_offset_size);
++   state->dynamic_iova = mem.iova | BINDLESS_DESCRIPTOR_64B;
++   state->dynamic_upload_pending = false;
++   return VK_SUCCESS;
++}
++
+ template <chip CHIP>
+ static void
+ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
+@@ -5371,21 +5412,10 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
+       descriptors_state->max_dynamic_offset_size =
+          MAX2(descriptors_state->max_dynamic_offset_size, dynamic_offset_offset);
+ 
+-      /* allocate and fill out dynamic descriptor set */
+-      struct tu_cs_memory dynamic_desc_set;
+-      VkResult result =
+-         tu_cs_alloc(&cmd->sub_cs,
+-                     descriptors_state->max_dynamic_offset_size /
+-                     (4 * FDL6_TEX_CONST_DWORDS),
+-                     FDL6_TEX_CONST_DWORDS, &dynamic_desc_set);
+-      if (result != VK_SUCCESS) {
+-         vk_command_buffer_set_error(&cmd->vk, result);
++      if (cmd->device->physical_device->a840_batch_bindings)
++         descriptors_state->dynamic_upload_pending = true;
++      else if (tu_upload_dynamic_descriptors(cmd, descriptors_state) != VK_SUCCESS)
+          return;
+-      }
+-
+-      memcpy(dynamic_desc_set.map, descriptors_state->dynamic_descriptors,
+-             descriptors_state->max_dynamic_offset_size);
+-      descriptors_state->dynamic_iova = dynamic_desc_set.iova | BINDLESS_DESCRIPTOR_64B;
+    }
+ 
+    tu_dirty_desc_sets(cmd, bind_point);
+@@ -9263,6 +9293,18 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+       }
+    }
+ 
++   if (cmd->state.vb_upload_pending)
++      tu_upload_vertex_buffers(cmd);
++
++   /* The reserved base may also be embedded in shader constants. */
++   struct tu_descriptor_state *gfx =
++      tu_get_descriptors_state(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
++   if (gfx->dynamic_upload_pending) {
++      VkResult result = tu_upload_dynamic_descriptors(cmd, gfx);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
+    if (dirty & TU_CMD_DIRTY_SHADER_CONSTS)
+       cmd->state.shader_const = tu_emit_consts<CHIP>(cmd, false);
+ 
+@@ -10647,6 +10689,12 @@ tu_dispatch(struct tu_cmd_buffer *cmd,
+        (info->blocks[0] == 0 || info->blocks[1] == 0 || info->blocks[2] == 0))
+       return;
+ 
++   struct tu_descriptor_state *compute =
++      tu_get_descriptors_state(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
++   if (compute->dynamic_upload_pending &&
++       tu_upload_dynamic_descriptors(cmd, compute) != VK_SUCCESS)
++      return;
++
+    struct tu_cs *cs = &cmd->cs;
+    struct tu_shader *shader = cmd->state.shaders[MESA_SHADER_COMPUTE];
+ 
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -62,6 +62,7 @@ struct tu_descriptor_state
+    uint64_t dynamic_iova;
+    uint32_t max_sets_bound;
+    uint32_t max_dynamic_offset_size;
++   bool dynamic_upload_pending;
+ 
+    /* Slots of the bound pipeline. */
+    struct tu_set_slots slots;
+@@ -523,6 +524,7 @@ struct tu_cmd_state
+    } vb[MAX_VBS];
+ 
+    uint32_t max_vbs_bound;
++   bool vb_upload_pending;
+ 
+    bool has_fdm;
+    /* See tu_pipeline::per_view_viewport */
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1822,6 +1822,9 @@ tu_physical_device_init(struct tu_physical_device *device,
+       device->radix_short_gmem_sysmem = policy > 0;
+    }
+    device->a840_defer_lto_nir = strcmp(fd_name, "Adreno (TM) 840") == 0;
++   device->a840_batch_bindings =
++      strcmp(fd_name, "Adreno (TM) 840") == 0 &&
++      debug_get_bool_option("TU_A840_BATCH_BINDINGS", true);
+ 
+    /* Print a suffix for GPUs with ray-intersection support if raytracing is
+     * disabled by the SW fuse, in an attempt to avoid confusion when apps
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -214,6 +214,7 @@ struct tu_physical_device
+    struct fd_dev_info dev_info;
+    const struct fd_dev_info *info;
+    bool a840_defer_lto_nir;
++   bool a840_batch_bindings;
+ 
+    int msm_major_version;
+    int msm_minor_version;

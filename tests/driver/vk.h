@@ -333,6 +333,7 @@ struct Vk {
       bool blend = false;
       uint32_t targets = 1;
       bool mask_dynamic = false;
+      bool vertex_input = false;
       VkCompareOp compare = VK_COMPARE_OP_LESS;
       bool depth_write = true, stencil = false;
       VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -364,6 +365,13 @@ struct Vk {
       if (g.fs)
          st[1].module = shader(g.fs);
       VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+      VkVertexInputBindingDescription binding = {0, 16, VK_VERTEX_INPUT_RATE_VERTEX};
+      VkVertexInputAttributeDescription attr = {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+      if (g.vertex_input) {
+         vi.vertexBindingDescriptionCount = vi.vertexAttributeDescriptionCount = 1;
+         vi.pVertexBindingDescriptions = &binding;
+         vi.pVertexAttributeDescriptions = &attr;
+      }
       VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
       ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
       VkViewport vp = {0, 0, 256, 256, 0, 1};
@@ -398,6 +406,8 @@ struct Vk {
       std::vector<VkDynamicState> dyn;
       if (g.blend_constants_dynamic)
          dyn.push_back(VK_DYNAMIC_STATE_BLEND_CONSTANTS);
+      if (g.vertex_input)
+         dyn.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE);
       if (g.mask_dynamic)
          dyn.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
       VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
