@@ -4,7 +4,8 @@ from pathlib import Path
 import json
 import unittest
 import tempfile
-from scripts.prepare import ROOT, read_series, patch_paths, ANDROID_FILES
+import subprocess
+from scripts.prepare import ROOT, read_series, patch_paths, ANDROID_FILES, check_regular, patch_targets, reverse
 
 
 class IndependentBuild(unittest.TestCase):
@@ -83,3 +84,71 @@ class IndependentBuild(unittest.TestCase):
             (root / 'real/test.c').touch()
             with self.assertRaises(ValueError):
                 patch_paths(diff, root)
+
+    def test_patch_targets(self):
+        def patch(old='src/freedreno/a.c', new=None, extended='', header=None):
+            new = new or old
+            return (f'diff --git a/{old} b/{new}\n{extended}' +
+                    (header or f'--- a/{old}\n+++ b/{new}\n') + '@@ -1 +1 @@\n-a\n+b\n')
+
+        good = Path('src/freedreno/a.c')
+        self.assertEqual(patch_targets('x', patch()), {good: False})
+        create = patch(extended='new file mode 100644\n', header='--- /dev/null\n+++ b/src/freedreno/a.c\n')
+        self.assertEqual(patch_targets('x', create), {good: True})
+        for name in read_series(ROOT / 'patches'):
+            self.assertTrue(patch_targets(name, (ROOT / 'patches' / name).read_text()))
+        for bad in (
+                '', 'text\n' + patch(), patch('src/vulkan/a.c'), patch('src/freedreno'),
+                patch('src/freedreno/../vulkan/a.c'), patch('src/freedreno//a.c'),
+                patch('/src/freedreno/a.c'), patch(new='src/freedreno/b.c'), patch() + patch(),
+                patch(header='--- a/src/freedreno/a.c\n+++ b/src/vulkan/a.c\n'),
+                patch(header='--- a/src/vulkan/a.c\n+++ b/src/freedreno/a.c\n'),
+                patch(header='--- /dev/null\n+++ b/src/freedreno/a.c\n'),
+                patch(extended='new file mode 120000\n', header='--- /dev/null\n+++ b/src/freedreno/a.c\n'),
+                patch(extended='new file mode 100755\n', header='--- /dev/null\n+++ b/src/freedreno/a.c\n'),
+                patch(extended='index 12345..67890 120000\n'),
+                patch(extended='old mode 100644\nnew mode 120000\n'),
+                patch(extended='deleted file mode 100644\n'),
+                patch(extended='rename from src/freedreno/a.c\nrename to src/freedreno/a.c\n'),
+                patch(extended='GIT binary patch\n'),
+                patch() + '--- a/src/vulkan/a.c\n+++ b/src/vulkan/a.c\n@@ -1 +1 @@\n-a\n+b\n'):
+            with self.assertRaises(ValueError, msg=bad):
+                patch_targets('x', bad)
+
+    def test_reverse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            pristine, patched = tmp / 'pristine', tmp / 'patched'
+            old, new = Path('src/freedreno/old.c'), Path('src/freedreno/sub/new.c')
+            for tree in (pristine, patched):
+                (tree / old).parent.mkdir(parents=True)
+                (tree / old).write_text('a\n')
+            subprocess.run(['git', 'init', '-q', patched], check=True)
+            subprocess.run(['git', 'add', '-A'], cwd=patched, check=True)
+            (patched / old).write_text('b\n')
+            (patched / new).parent.mkdir()
+            (patched / new).write_text('new\n')
+            subprocess.run(['git', 'add', '-AN'], cwd=patched, check=True)
+            patch = tmp / 'x.patch'
+            patch.write_bytes(subprocess.check_output(
+                ['git', '-c', 'core.abbrev=10', 'diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'],
+                cwd=patched))
+            targets = patch_targets('x', patch.read_text())
+            self.assertEqual(targets, {old: False, new: True})
+            reverse(patched, pristine, [patch], targets)
+            # A file that upstream already has does not count as created.
+            (pristine / new).parent.mkdir()
+            (pristine / new).write_text('upstream\n')
+            with self.assertRaises(ValueError):
+                reverse(patched, pristine, [patch], targets)
+            (pristine / old).write_text('c\n')
+            with self.assertRaises(ValueError):
+                reverse(patched, pristine, [patch], [old, new])
+            # Neither the file nor one of its folders may be a symlink.
+            (patched / new).unlink()
+            (patched / new).symlink_to('/etc/hostname')
+            with self.assertRaises(ValueError):
+                check_regular(patched, new)
+            (patched / 'src/freedreno/link').symlink_to(tmp)
+            with self.assertRaises(ValueError):
+                check_regular(patched, Path('src/freedreno/link/a.c'))

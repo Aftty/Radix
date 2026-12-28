@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -82,32 +83,63 @@ ANDROID_FILES = {
 }
 
 
+def patch_targets(name, data):
+    """Accept regular text patches. New files are confined to Freedreno."""
+    def refuse(why):
+        raise ValueError(f'{name}: {why}')
+
+    sections = re.split(r'^diff --git ', data, flags=re.MULTILINE)
+    if sections[0] or len(sections) < 2:
+        refuse('Expected Git diff')
+    targets = {}
+    for section in sections[1:]:
+        header, _, body = section.partition('\n')
+        match = re.fullmatch(r'a/([a-zA-Z0-9_./-]+) b/\1', header)
+        if not match:
+            refuse('Inconsistent paths ' + header)
+        key = match[1]
+        path = Path(key)
+        freedreno = len(path.parts) > 2 and path.parts[:2] == ('src', 'freedreno')
+        if (path in targets or path.as_posix() != key or path.is_absolute() or
+                any(part.startswith('.') for part in path.parts) or
+                not (freedreno or key in ANDROID_FILES)):
+            refuse('Unexpected or duplicate path ' + key)
+
+        extended, marker, hunks = body.partition('\n@@ ')
+        lines = extended.splitlines()
+        new = lines[:1] == ['new file mode 100644']
+        if new:
+            if not freedreno:
+                refuse('Cannot create Android platform file')
+            lines.pop(0)
+        if lines and re.fullmatch(r'index [0-9a-f]+\.\.[0-9a-f]+(?: 100644)?', lines[0]):
+            lines.pop(0)
+        old = '--- /dev/null' if new else '--- a/' + key
+        if not marker or lines != [old, '+++ b/' + key]:
+            refuse('Unexpected unified headers or file mode')
+        if re.search(r'^(--- |\+\+\+ |[^ +@\n-])', '@@ ' + hunks, flags=re.MULTILINE):
+            refuse('Unexpected hunk or nested file header')
+        targets[path] = new
+    return targets
+
+
+def check_regular(root, path):
+    for part in (path, *path.parents):
+        if (root / part).is_symlink():
+            raise ValueError(f'{path} leads through a symlink')
+    if (root / path).exists() and not (root / path).is_file():
+        raise ValueError(f'Expected regular file {path}')
+
+
 def patch_paths(patch, tree):
-    """Accept only inline edits to existing regular files with identical paths."""
     if patch.is_symlink() or tree.is_symlink():
         raise ValueError('Unexpected symlink')
-    raw = patch.read_text()
-    paths = []
-    # Keep both Git and unified headers canonical. Disallow mode changes,
-    # copies, renames, binary diffs and extra unpaired file sections.
-    sections = raw.split('diff --git ')
-    if sections[0] or len(sections) < 2:
-        raise ValueError('Expected Git diff')
-    for section in sections[1:]:
-        header = re.match(r'a/([a-zA-Z0-9_./-]+) b/\1\n--- a/\1\n\+\+\+ b/\1\n@@ ', section)
-        if not header or re.search(r'^(--- |\+\+\+ |[^ +@\n-])', section[header.end()-1:], re.M):
-            raise ValueError(f'Unexpected diff headers in {patch.name}')
-        name = header[1]
-        path = Path(name)
-        if (path.as_posix() != name or '..' in path.parts or
-                any(part.startswith('.') for part in path.parts) or
-                (path.parts[:2] != ('src', 'freedreno') and name not in ANDROID_FILES)):
-            raise ValueError('Unexpected patch path ' + name)
-        if (not (tree / path).is_file() or
-                any((tree / part).is_symlink() for part in (path, *path.parents))):
-            raise ValueError('Missing or linked patch target ' + name)
-        paths.append(path)
-    return paths
+    targets = patch_targets(patch.name, patch.read_text())
+    for path, new in targets.items():
+        check_regular(tree, path)
+        if (tree / path).exists() == new:
+            raise ValueError(f'{patch.name}: unexpected target existence {path}')
+    return list(targets)
 
 
 def prepare(work):
@@ -127,30 +159,41 @@ def prepare(work):
     print('Prepared upstream Mesa with', len(files), 'Radix patches', flush=True)
 
 
-def verify_patches(work):
-    """Undo overlapping patches in reverse order on copies and check origin."""
-    from tempfile import TemporaryDirectory
-    names = read_series(ROOT / 'patches')
-    if json.loads((work / 'applied.json').read_text()) != names:
-        raise ValueError('The build used an unexpected patch order')
-    touched = set()
-    for name in names:
-        patch = ROOT / 'patches' / name
-        touched.update(patch_paths(patch, work / 'mesa'))
-        patch_paths(patch, ROOT / 'sources/mesa')
-
+def reverse(patched, pristine, patches, touched):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         subprocess.run(['git', 'init', '-q', root], check=True)
         for path in touched:
+            check_regular(pristine, path)
+            check_regular(patched, path)
+            if not (patched / path).is_file():
+                raise ValueError(f'Missing patched file {path}')
             (root / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(work / 'mesa' / path, root / path)
-        for name in reversed(names):
-            subprocess.run(['git', 'apply', '--reverse', '--whitespace=nowarn',
-                            ROOT / 'patches' / name], cwd=root, check=True)
+            shutil.copyfile(patched / path, root / path)
+        for patch in reversed(patches):
+            if patch.is_symlink():
+                raise ValueError('Symlink in reverse check')
+            for path in patch_targets(patch.name, patch.read_text()):
+                check_regular(root, path)
+                if path not in touched:
+                    raise ValueError(f'Untracked patch target {path}')
+            subprocess.run(['git', 'apply', '--reverse', '--whitespace=nowarn', patch], cwd=root, check=True)
         for path in touched:
-            if (root / path).read_bytes() != (ROOT / 'sources/mesa' / path).read_bytes():
+            # Files which a patch created must be gone again.
+            result, original = root / path, pristine / path
+            if (result.exists() != original.exists()
+                    or result.exists() and result.read_bytes() != original.read_bytes()):
                 raise ValueError(f'Patch reversal mismatch for {path}')
+
+
+def verify_patches(work):
+    """Undo overlapping patches in reverse order on copies and check origin."""
+    names = read_series(ROOT / 'patches')
+    if json.loads((work / 'applied.json').read_text()) != names:
+        raise ValueError('The build used an unexpected patch order')
+    touched = {path for name in names
+               for path in patch_targets(name, (ROOT / 'patches' / name).read_text())}
+    reverse(work / 'mesa', ROOT / 'sources/mesa', [ROOT / 'patches' / n for n in names], touched)
     return names
 
 
