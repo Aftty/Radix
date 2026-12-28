@@ -339,7 +339,8 @@ def bindings(run, chip):
             ctx = f'{chip} {debug} batch={option}'
             gfx = app_draws(draws)
             cs = [d for d in draws if 'CP_EXEC_CS' in d.packets]
-            check(set(gfx) == {3, 6, 9} and [d.count for d in cs] == [1, 2], ctx)
+            indexed = [d for d in draws if d.count == 12 and 'CP_DRAW_INDX_OFFSET' in d.packets]
+            check(set(gfx) == {3, 6, 9} and indexed and [d.count for d in cs] == [1, 2, 1, 1], ctx)
             buf = int(gfx[3]['VFD_VERTEX_BUFFER[0].BASE'], 0) - 128
 
             def descriptors(draw, stage, ubo, ssbo):
@@ -360,8 +361,13 @@ def bindings(run, chip):
                 check(values == [buf + offset, size, stride, buf + 1024, 2048], f'{ctx}: {values}')
                 check('VFD_VERTEX_BUFFER[0x7].BASE' not in d, f'{ctx}: reset VB leaked')
                 descriptors(d, 'GFX', 512, 256 if count == 3 else 768)
+            for d in indexed:
+                check(int(d['VFD_VERTEX_BUFFER[0].BASE'], 0) == buf + 256, ctx)
+                descriptors(d, 'GFX', 1280, 768)
             descriptors(cs[0], 'CS', 1536, 1792)
             descriptors(cs[1], 'CS', 2048, 1792)
+            descriptors(cs[2], 'CS', 2304, 2560)
+            descriptors(cs[3], 'CS', 2816, 3072)
 
 
 CHECKS = [bindings, blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]

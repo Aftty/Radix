@@ -201,10 +201,11 @@ struct Vk {
       return b;
    }
 
-   VkCommandBuffer cmd() const
+   VkCommandBuffer cmd(VkCommandBufferLevel level = VK_COMMAND_BUFFER_LEVEL_PRIMARY) const
    {
       VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
       ai.commandPool = pool;
+      ai.level = level;
       ai.commandBufferCount = 1;
       VkCommandBuffer c;
       OK(fn<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(dev, &ai, &c));

@@ -180,6 +180,7 @@ static void bindings(Vk &vk, const std::string &mode)
    auto dst = vk.set_layout(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1);
    auto layout = vk.layout({src, dst});
    auto buf = vk.buffer(8192, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                              VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                               VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
    VkDescriptorSet sets[] = {
       vk.descriptor_set(pool, src, DYN, 1, buf),
@@ -234,10 +235,34 @@ static void bindings(Vk &vk, const std::string &mode)
       draw(c, 6, 1, 0, 0);
       bind_vb(0, 384, 768, 16);
       draw(c, 9, 1, 0, 0);
+      bind_vb(0, 256, 512, 16);
+      bind_set(G, 0, 1280);
+      vk.fn<PFN_vkCmdBindIndexBuffer>("vkCmdBindIndexBuffer")(c, buf, 4096, VK_INDEX_TYPE_UINT16);
+      vk.fn<PFN_vkCmdDrawIndexed>("vkCmdDrawIndexed")(c, 12, 1, 0, 0, 0);
       vk.end_rendering(c);
+      dispatch(c, 0, 1, 1);
       dispatch(c, 1, 1, 1);
       bind_set(C, 0, 2048);
       dispatch(c, 2, 1, 1);
+
+      // A secondary owns its descriptor snapshot. Rebinding both sets in
+      // the primary must leave the bytes consumed by all earlier commands intact.
+      auto secondary = vk.cmd(VK_COMMAND_BUFFER_LEVEL_SECONDARY);
+      VkCommandBufferInheritanceInfo inheritance = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+      VkCommandBufferBeginInfo begin = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+      begin.pInheritanceInfo = &inheritance;
+      OK(vk.fn<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(secondary, &begin));
+      vk.bind(secondary, comp, C);
+      uint32_t offsets[] = {2304, 2560};
+      ds(secondary, C, layout, 0, 2, sets, 2, offsets);
+      offsets[0] = 2816;
+      offsets[1] = 3072;
+      dispatch(secondary, 1, 1, 1);
+      vk.end(secondary);
+      vk.fn<PFN_vkCmdExecuteCommands>("vkCmdExecuteCommands")(c, 1, &secondary);
+      vk.bind(c, comp, C);
+      ds(c, C, layout, 0, 2, sets, 2, offsets);
+      dispatch(c, 1, 1, 1);
       vk.end(c);
       vk.submit({c});
       return;
