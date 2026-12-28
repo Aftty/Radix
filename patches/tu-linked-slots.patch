@@ -1,0 +1,30 @@
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
+--- a/src/freedreno/vulkan/tu_descriptor_set.cc
++++ b/src/freedreno/vulkan/tu_descriptor_set.cc
+@@ -598,6 +598,12 @@ tu_pipeline_layout_init(const struct tu_physical_device *pdev,
+       if (present)
+          blake3_update_descriptor_set_layout(&ctx, layout->set[s].layout);
+    }
++   /* Independent and packed layouts can have the same set contents but
++    * use different bindless bases. Hash the actual mapping, without padding.
++    */
++   if (layout->slots.compact)
++      _mesa_blake3_update(&ctx, layout->slots.slot, layout->num_sets *
++                         sizeof(layout->slots.slot[0]));
+    _mesa_blake3_update(&ctx, &layout->num_sets, sizeof(layout->num_sets));
+    _mesa_blake3_update(&ctx, &layout->push_constant_size,
+                      sizeof(layout->push_constant_size));
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -2360,6 +2360,10 @@ tu_pipeline_builder_parse_libraries(struct tu_pipeline_builder *builder,
+       }
+ 
+       if (contains_all_shader_state(library->state)) {
++         /* The program already contains physical slot indices. Linking
++          * skips layout parsing when this program supplies both stages.
++          */
++         pipeline->set_slots = library->base.set_slots;
+          pipeline->program = library->base.program;
+          pipeline->load_state = library->base.load_state;
+          for (unsigned i = 0; i < ARRAY_SIZE(pipeline->shaders); i++) {

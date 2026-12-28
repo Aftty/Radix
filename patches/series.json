@@ -201,5 +201,12 @@
       "android"
     ],
     "summary": "experiment, off by default: wrap 32-bit SSBO byte offsets at 4 GiB (TU_SSBO_OFFSET_WRAP=1)"
+  },
+  {
+    "file": "tu-linked-slots.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Keep the compiled slot map on GPL links and separate compact mappings in the shader cache"
   }
 ]
