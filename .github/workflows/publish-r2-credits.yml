@@ -1,0 +1,121 @@
+name: Publish Radix v1.0.0-r2 with DD-Turnip credits
+on:
+  push:
+    branches: [builds/v1.0.0-r2-credits]
+permissions: {}
+jobs:
+  release:
+    if: github.repository == 'Aftty/Radix' && github.event.before == '130ce22b106ef55d31f02ebb99affa7b9770dc59'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the verified build
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 130ce22b106ef55d31f02ebb99affa7b9770dc59
+          persist-credentials: false
+      - name: Verify the build, upload all three assets and publish as latest
+        working-directory: artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: 7f6d655ff384263b28976ad63bf137b32cbbbaf0
+          TAG: v1.0.0-r2-credits
+          TITLE: Radix v1.0.0-r2 (Credits)
+          NOTES: |-
+            **[Download the Android driver](https://github.com/Aftty/Radix/releases/download/v1.0.0-r2-credits/Radix-v1.0.0-r2-credits-Android.zip)** · [Full source](https://github.com/Aftty/Radix/releases/download/v1.0.0-r2-credits/Radix-v1.0.0-r2-credits-source.tar.xz) · [SHA-256 checksums](https://github.com/Aftty/Radix/releases/download/v1.0.0-r2-credits/Radix-v1.0.0-r2-credits-SHA256SUMS.txt)
+
+            Radix targets **Adreno 840**, Android 11 or later, ARM64 and a compatible KGSL kernel. Import the ZIP intact in an app that supports custom Vulkan drivers, select **Radix v1.0.0-r2** and restart the app. The Credits package uses the same driver binary as r2. Existing r2 users can keep their installation.
+
+            ### Changes
+
+            - Radix now builds directly from [Mesa Turnip](https://gitlab.freedesktop.org/mesa/mesa/-/tree/378259423449d7b45f335ae4c6b4b7d10ba61549). The [18 Radix patches](https://github.com/Aftty/Radix/blob/v1.0.0-r2-credits/patches/series.json) cover shader caching, memory management, diagnostics and Android buffer imports.
+            - The new Adreno 840 import path addresses a possible cause of the repeated tile pattern reported in r1. When Android omits the memory layout for a supported RGB buffer, Radix checks the buffer format, compression flags and allocation size. Explicit layout information takes priority.
+            - This package adds acknowledgments to the driver description, documentation and ZIP.
+
+            ### Compatibility
+
+            The display change passed host-side tests. **The fix still needs confirmation on an Adreno 840 device.** Keep [v1.0.0](https://github.com/Aftty/Radix/releases/tag/v1.0.0) available in case of rendering issues. The earlier A845/A850 device rules, some A829 IDs and the A830/A831 indexed-draw workaround are absent in this version.
+
+            ### 한국어 안내
+
+            Adreno 840용 Android 드라이버입니다. 설치 ZIP을 압축 해제 없이 앱에 가져오고 **Radix v1.0.0-r2**를 선택한 뒤 앱을 다시 시작하세요. 기존 r2와 드라이버 바이너리가 같아 이미 r2를 사용하고 있다면 다시 설치할 필요가 없습니다.
+
+            r1에서 게임 화면이 반복된 타일처럼 깨지던 문제를 줄이기 위해 Android 화면 버퍼 처리 방식을 바꿨습니다. 실기기에서 해결됐는지는 아직 확인되지 않았습니다. 문제가 계속되면 [이전 버전 v1.0.0](https://github.com/Aftty/Radix/releases/tag/v1.0.0)으로 돌아가세요.
+
+            ### Credits
+
+            Special thanks to the [Droid-Deck team](https://github.com/Droid-Deck/Drivers) and all [DD-Turnip](https://github.com/Droid-Deck/Drivers/releases/tag/DD-Turnip-v1.9.0) contributors. Your Android patches and build scripts made the first release of Radix possible. Thank you to the Mesa and Freedreno developers for maintaining Turnip.
+
+            DD-Turnip을 만든 Droid-Deck 팀과 모든 기여자분들께 감사드립니다. 여러분이 공개한 Android 패치와 빌드 스크립트 덕분에 Radix의 첫 버전을 출시할 수 있었습니다.
+
+            [Credits](https://github.com/Aftty/Radix/blob/v1.0.0-r2-credits/CREDITS.txt) · [Notices](https://github.com/Aftty/Radix/blob/v1.0.0-r2-credits/NOTICE) · [GPL-3.0](https://github.com/Aftty/Radix/blob/v1.0.0-r2-credits/LICENSE)
+
+            For an offline build, use the attached `Radix-v1.0.0-r2-credits-source.tar.xz`. It includes the Mesa tree, Expat inputs, patches, build scripts and tests.
+        run: |
+          set -euo pipefail
+          api="repos/Aftty/Radix"
+          archive="Radix-v1.0.0-r2-credits"
+          sums="$archive-SHA256SUMS.txt"
+          files=("$archive-Android.zip" "$archive-source.tar.xz" "$sums")
+          state="$RUNNER_TEMP/release.json"
+          payload="$RUNNER_TEMP/request.json"
+
+          verify_main() {
+            test "$(gh api "$api/git/ref/heads/main" --jq '.object.sha')" = "$TARGET"
+          }
+          verify_draft() {
+            jq -e --arg tag "$TAG" --arg head "$TARGET" --arg title "$TITLE" \
+              '.draft and (.prerelease | not) and .tag_name == $tag and .target_commitish == $head and .name == $title' "$state" >/dev/null
+          }
+          verify_asset() {
+            local f="$1"
+            local digest size
+            digest="sha256:$(sha256sum "$f" | cut -d ' ' -f 1)"
+            size=$(stat -c %s "$f")
+            jq -e --arg file "$f" --arg hash "$digest" --argjson size "$size" \
+              'any(.assets[]; .name == $file and .digest == $hash and .size == $size and .state == "uploaded")' "$state" >/dev/null
+          }
+
+          test "$(git rev-parse HEAD)" = "130ce22b106ef55d31f02ebb99affa7b9770dc59"
+          echo "3ee09159934b92fd5c28ad0cbd6f1286cdd880d665dbcd6f01fb1fb7cb762b0a  $sums" | sha256sum --check
+          sha256sum --check "$sums"
+          unzip -tq "${files[0]}"
+          xz -t "${files[1]}"
+          unzip -p "${files[0]}" CREDITS.txt | cmp - ../CREDITS.txt
+          unzip -p "${files[0]}" meta.json | jq -e '.driverVersion == "1.0.0-r2" and (.description | contains("DD-Turnip"))'
+          verify_main
+          gh api "$api/git/matching-refs/tags/$TAG" | jq -e 'length == 0' >/dev/null
+          gh api "$api/releases?per_page=100" | jq --arg t "$TAG" '[.[] | select(.tag_name == $t)]' > "$RUNNER_TEMP/matches.json"
+          count=$(jq length "$RUNNER_TEMP/matches.json")
+          if [ "$count" = 0 ]; then
+            jq -n --arg t "$TAG" --arg h "$TARGET" --arg name "$TITLE" --arg text "$NOTES" \
+              '{tag_name:$t, target_commitish:$h, name:$name, body:$text, draft:true, prerelease:false, generate_release_notes:false}' > "$payload"
+            gh api --method POST "$api/releases" --input "$payload" > "$state"
+          else
+            test "$count" = 1
+            jq '.[0]' "$RUNNER_TEMP/matches.json" > "$state"
+          fi
+          verify_draft
+          id=$(jq -re .id "$state")
+          echo "Verified draft $id for $TARGET"
+          for file in "${files[@]}"; do
+            if ! jq -e --arg f "$file" 'any(.assets[]; .name == $f)' "$state" >/dev/null; then
+              gh api --method POST -H 'Content-Type: application/octet-stream' --input "$file" \
+                "https://uploads.github.com/repos/Aftty/Radix/releases/$id/assets?name=$file" --jq '[.name, .size, .digest]'
+            fi
+          done
+          gh api "$api/releases/$id" > "$state"
+          verify_draft
+          jq -e '.assets | length == 3' "$state" >/dev/null
+          for file in "${files[@]}"; do verify_asset "$file"; done
+          verify_main
+          gh api "$api/git/matching-refs/tags/$TAG" | jq -e 'length == 0' >/dev/null
+          jq -n --arg t "$TAG" --arg h "$TARGET" --arg name "$TITLE" --arg text "$NOTES" \
+            '{tag_name:$t, target_commitish:$h, name:$name, body:$text, draft:false, prerelease:false, make_latest:"true"}' > "$payload"
+          gh api --method PATCH "$api/releases/$id" --input "$payload" > "$state"
+          jq -e --arg t "$TAG" '(.draft | not) and (.prerelease | not) and .tag_name == $t' "$state" >/dev/null
+          for file in "${files[@]}"; do verify_asset "$file"; done
+          jq -r .html_url "$state"
