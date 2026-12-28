@@ -176,7 +176,7 @@ def sets(run, chip):
     check(dispatches[1].bases == {0, 1, 2, reserved}, f'{chip}: shader sets {dispatches[1].bases}')
     for mode in ('cache', 'cache-reverse'):
         dispatches = [d for d in run('sets-' + mode, chip)[0] if 'CP_EXEC_CS' in d.packets]
-        check([d.count for d in dispatches] == ([1, 2] if mode == 'cache' else [2, 1]),
+        check([d.count for d in dispatches] == ([2] if mode == 'cache' else [1]),
               f'{chip} {mode}: missing dispatch')
         for d in dispatches:
             expected = {0, 1, 2} if d.count == 1 else {0, 2, 3}

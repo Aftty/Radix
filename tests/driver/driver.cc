@@ -186,6 +186,10 @@ static void sets_cache(Vk &vk, bool independent_first)
    for (bool independent : {independent_first, !independent_first}) {
       auto layout = vk.layout(layouts, independent ? VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT : 0);
       auto p = vk.compute("sets023.comp", layout);
+      // cffdump can redisassemble the previous shader at a pipeline
+      // change. Warm the cache and submit just the second program.
+      if (independent == independent_first)
+         continue;
       s.bind(c, layout, {0, 2, 3});
       s.dispatch(c, p, independent ? 2 : 1);
    }
