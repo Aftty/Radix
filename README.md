@@ -1,13 +1,20 @@
-# Radix 1.1.0-dev.3
+# Radix 1.1.0-dev.4
 
-Aftty의 Android ARM64/KGSL 로컬 통합 시험판입니다. [검증 기록](docs/1.1-validation.md)에서 dev.3의 변경점과 복구 절차를 확인할 수 있습니다. [이전 인계 문서](docs/1.1-handoff.md)는 dev.1과 dev.2 계열의 비교 기준입니다. 아래 r2 다운로드와 릴리스 설명은 기존 배포판에 해당합니다.
+Galaxy S26 Ultra의 Adreno 840용 Android ARM64/KGSL 시험판입니다. dev.3에서 정상 표시됐다는 사용자 보고를 바탕으로 화면 버퍼 처리와 압축 요청 기본값을 유지했습니다. dev.4의 실기기 화면, 발열, 프레임 드롭은 검증 전입니다.
 
+**[dev.4 Android ZIP](https://github.com/Aftty/Radix/releases/download/v1.1.0-dev.4/Radix-v1.1.0-dev.4-Android.zip)** · [검증 결과](docs/1.1-dev4-validation.md) · [Claude Code 검토 지시서](docs/claude-dev4.md) · [dev.3으로 복구](https://github.com/Aftty/Radix/releases/tag/v1.1.0-dev.3)
+
+ZIP을 압축 해제하지 않고 앱의 사용자 GPU 드라이버 메뉴에서 가져오세요. 앱을 완전히 종료하고 다시 열어 driverInfo의 **Radix 1.1.0-dev.4**를 확인하세요. 화면이 손상되거나 멈추면 dev.3을 다시 선택하고 앱을 재시작하세요.
+
+## 주요 옵션
+
+- A840에서는 드로우나 디스패치 전까지 연속으로 바뀐 정점 버퍼와 동적 디스크립터의 GPU용 표를 한 번만 만듭니다. 기본 켜짐입니다. 환경변수를 지원하는 앱에서 시작 전 `TU_A840_BATCH_BINDINGS=0`을 설정하면 dev.3과 같이 바인딩할 때마다 기록합니다.
 - A840 버퍼 가져오기 판별은 기본 동작입니다. 별도 할당 훅을 쓰는 로더에서만 `TU_A840_UBWC_REQUEST=1`로 압축 할당을 시도합니다. 기본값은 꺼짐입니다.
 - 색상 첨부가 없는 패스 뒤의 블렌드 복원과 빈 세트를 건너뛰는 슬롯 매핑은 기본 동작입니다. 공개 Vulkan 한도는 그대로입니다.
 - 큰 명령 스트림 버퍼의 회수는 기본 켜짐입니다. `TU_CS_RECLAIM=0`으로 끕니다. SSBO의 32비트 바이트 오프셋 순환은 `TU_SSBO_OFFSET_WRAP=1`로 켭니다. 기본값은 꺼짐이며 셰이더 캐시 키가 달라집니다.
 - `TU_A810_SHORT_GMEM_SYSMEM=1`, `TU_A829_SHORT_GMEM_SYSMEM=1`은 해당 칩의 GMEM 용량이 부족할 때만 적용됩니다. `TU_A83X_CP2077_SPLIT=1`은 830·831에서 조건에 맞는 Cyberpunk2077.exe 직접 드로우만 분할합니다. 세 옵션 모두 기본 꺼짐입니다. 845·850은 드라이버에 등록하지 않았습니다.
 
-## dev.3 빌드
+## dev.4 빌드
 
 Linux x86-64에서 아래 r2 도구 목록에 libdrm, libarchive, libxml2, Lua 5.4 개발 패키지를 추가합니다. Mesa no-op DRM shim으로 호스트 명령을 검사하며 실제 GPU 실행이나 화면 출력은 확인할 수 없습니다. 깨끗한 기준 소스 압축본의 `sources/`만 복사하거나 아래 첫 명령으로 원본을 준비합니다.
 
@@ -17,9 +24,13 @@ test -d sources/mesa || bash scripts/fetch.sh
 export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
 python3 -m unittest discover -s tests
 BUILD_JOBS=4 bash build.sh
-unzip -t dist/Radix-v1.1.0-dev.3-Android.zip
-sha256sum dist/Radix-v1.1.0-dev.3-Android.zip
+unzip -t dist/Radix-v1.1.0-dev.4-Android.zip
+sha256sum dist/Radix-v1.1.0-dev.4-Android.zip
 ```
+
+[dev.3 통합 기록](docs/1.1-validation.md) · [dev.1과 dev.2 인계](docs/1.1-handoff.md)
+
+아래 내용과 링크는 이전 정식판 r2에 해당합니다.
 
 # Radix v1.0.0-r2 (Credits)
 
