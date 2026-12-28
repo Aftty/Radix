@@ -4,6 +4,8 @@
 // the command stream, the return codes and the allocations of the driver.
 #pragma once
 #include <dlfcn.h>
+#include <cerrno>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -12,12 +14,52 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#include <sys/ioctl.h>
+#include <map>
 #include "vulkan/vulkan.h"
 
 #define CHECK(x) do { if (!(x)) { \
    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 #define OK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { \
    fprintf(stderr, "%s:%d: %s = %d\n", __FILE__, __LINE__, #x, r_); exit(1); } } while (0)
+
+// The driver's kernel calls pass through here on their way to the shim. This
+// counts live BOs and lets a chosen allocation fail.
+struct Kernel {
+   std::map<uint32_t, uint64_t> live;
+   uint64_t bytes = 0, allocations = 0;
+   int64_t fail_after = -1;
+};
+inline Kernel kernel;
+
+extern "C" __attribute__((visibility("default"))) int ioctl(int fd, unsigned long request, ...) noexcept
+{
+   static auto next = reinterpret_cast<int (*)(int, unsigned long, void *)>(dlsym(RTLD_NEXT, "ioctl"));
+   va_list args;
+   va_start(args, request);
+   void *arg = va_arg(args, void *);
+   va_end(args);
+   struct GemNew { uint64_t size; uint32_t flags, handle; };
+   struct GemClose { uint32_t handle, pad; };
+   const bool drm = _IOC_TYPE(request) == 'd';
+   const bool create = drm && _IOC_NR(request) == 0x42; // DRM_MSM_GEM_NEW
+   if (create && kernel.fail_after >= 0 && kernel.fail_after-- == 0) {
+      errno = ENOMEM;
+      return -1;
+   }
+   uint32_t closed = drm && _IOC_NR(request) == 0x09 ? static_cast<GemClose *>(arg)->handle : 0;
+   int r = next(fd, request, arg);
+   if (r == 0 && create) {
+      GemNew *n = static_cast<GemNew *>(arg);
+      kernel.live[n->handle] = n->size;
+      kernel.bytes += n->size;
+      kernel.allocations++;
+   } else if (r == 0 && closed) {
+      kernel.bytes -= kernel.live[closed];
+      kernel.live.erase(closed);
+   }
+   return r;
+}
 
 struct Vk {
    PFN_vkGetInstanceProcAddr gipa;

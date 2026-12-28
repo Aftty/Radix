@@ -92,12 +92,12 @@ class Runner:
 
     def compile(self, mesa):
         subprocess.run(['c++', '-std=c++17', '-O1', '-Wall', '-I', mesa / 'include',
-                        HERE / 'driver.cc', '-o', self.exe, '-ldl'], check=True)
+                        HERE / 'driver.cc', '-o', self.exe, '-ldl', '-rdynamic'], check=True)
 
-    def __call__(self, scenario, chip, **env):
+    def __call__(self, scenario, chip, dump=True, **env):
         with tempfile.TemporaryDirectory(dir=self.tmp) as out:
             env = dict(os.environ, FD_CHIP_ID=CHIPS[chip], MESA_SHADER_CACHE_DISABLE='true',
-                       FD_RD_DUMP='enable', FD_RD_DUMP_PATH=out, LD_PRELOAD=str(self.build / SHIM), **env)
+                       FD_RD_DUMP='enable' if dump else '', FD_RD_DUMP_PATH=out, LD_PRELOAD=str(self.build / SHIM), **env)
             run = subprocess.run([self.exe, self.build / LIBRARY, self.spv, scenario],
                                  env=env, capture_output=True, text=True)
             check(run.returncode == 0, f'{scenario} on {chip}: {run.returncode} {run.stderr[-600:]}')
@@ -166,7 +166,22 @@ def sets(run, chip):
         check(draw.bases == {0, 1}, f'{chip} {mode}: shader sets {draw.bases}')
 
 
-CHECKS = [blend, indirect, sets]
+def reclaim(run, chip):
+    # Autotune waits for fences that only a GPU writes, so its pool would grow.
+    def measure(**env):
+        return {k: int(v) for k, v in re.findall(r'^(\w+) (\d+)$', run('reclaim', chip, dump=False, TU_DEBUG='sysmem', **env)[1], re.M)}
+
+    on, off = measure(), measure(TU_CS_RECLAIM='0')
+    print(f"  {chip}: small {on['small']}, heavy {on['heavy']}, later {off['after']} -> {on['after']} bytes")
+    check(off['after'] > off['heavy'] / 3, f'{chip}: TU_CS_RECLAIM=0 {off}')
+    check(on['after'] < 2 * on['small'] and on['final'] < 2 * on['small'], f'{chip}: not returned {on}')
+    check(on['release'] < 2 * on['small'], f'{chip}: explicit release {on}')
+    check(on['steady'] <= off['steady'] and on['alternating'] <= off['alternating'] + 9,
+          f'{chip}: BOs are not reused {on} {off}')
+    check(on['failures'] >= 3, f'{chip}: no allocation failed')
+
+
+CHECKS = [blend, indirect, sets, reclaim]
 
 
 def main(mesa, out):

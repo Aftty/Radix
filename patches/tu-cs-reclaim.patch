@@ -1,0 +1,217 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -4671,7 +4671,7 @@ tu_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd_buffer)
+ 
+ static void
+ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
+-                    UNUSED VkCommandBufferResetFlags flags)
++                    VkCommandBufferResetFlags flags)
+ {
+    struct tu_cmd_buffer *cmd_buffer =
+       container_of(vk_cmd_buffer, struct tu_cmd_buffer, vk);
+@@ -4687,13 +4687,14 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
+        cmd_buffer->vk.record_result = status_check_result;
+     }
+ 
+-   tu_cs_reset(&cmd_buffer->cs);
+-   tu_cs_reset(&cmd_buffer->draw_cs);
+-   tu_cs_reset(&cmd_buffer->tile_store_cs);
+-   tu_cs_reset(&cmd_buffer->draw_epilogue_cs);
+-   tu_cs_reset(&cmd_buffer->sub_cs);
+-   tu_cs_reset(&cmd_buffer->pre_chain.draw_cs);
+-   tu_cs_reset(&cmd_buffer->pre_chain.draw_epilogue_cs);
++   const bool release = flags & VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT;
++   tu_cs_reset(&cmd_buffer->cs, release);
++   tu_cs_reset(&cmd_buffer->draw_cs, release);
++   tu_cs_reset(&cmd_buffer->tile_store_cs, release);
++   tu_cs_reset(&cmd_buffer->draw_epilogue_cs, release);
++   tu_cs_reset(&cmd_buffer->sub_cs, release);
++   tu_cs_reset(&cmd_buffer->pre_chain.draw_cs, release);
++   tu_cs_reset(&cmd_buffer->pre_chain.draw_epilogue_cs, release);
+ 
+    cmd_buffer->autotune_ctx.reset(*cmd_buffer->device->autotune);
+ 
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -35,7 +35,7 @@ tu_cs_init(struct tu_cs *cs,
+ 
+    cs->device = device;
+    cs->mode = mode;
+-   cs->next_bo_size = initial_size;
++   cs->next_bo_size = cs->initial_bo_size = initial_size;
+    cs->name = name;
+ }
+ 
+@@ -541,13 +541,66 @@ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size)
+    return VK_SUCCESS;
+ }
+ 
++/* A BO is given back after this many recordings in a row which would have fit
++ * in a quarter of it. Recordings that alternate between large and small sizes
++ * keep it.
++ */
++#define TU_CS_RECLAIM_RESETS 16
++
++/* Free all but the last BO, which is the largest one. Free that one too if it
++ * was much too large for a while, or for this recording if \a release is set.
++ * The caller guarantees that the GPU doesn't use any of them.
++ */
++static void
++tu_cs_reset_bos(struct tu_cs *cs, struct tu_bo_array *bos,
++                const uint32_t *end, bool valid, bool release)
++{
++   if (!bos->bo_count)
++      return;
++
++   const bool fits = bos->bo_count == 1 && valid;
++   for (uint32_t i = 0; i + 1 < bos->bo_count; ++i) {
++      TU_RMV(resource_destroy, cs->device, bos->bos[i]);
++      tu_bo_finish(cs->device, bos->bos[i]);
++   }
++
++   struct tu_bo *bo = bos->bos[bos->bo_count - 1];
++   bos->bos[0] = bo;
++   bos->bo_count = 1;
++
++   if (!fits || !cs->device->cs_reclaim) {
++      bos->peak = bos->resets = 0;
++      return;
++   }
++
++   const uint32_t *map = static_cast<const uint32_t *>(bo->map);
++   const uint32_t size = bo->size / sizeof(uint32_t);
++   bos->peak = MAX2(bos->peak, end ? static_cast<uint32_t>(end - map) : 0);
++   if (++bos->resets < TU_CS_RECLAIM_RESETS && !release)
++      return;
++
++   /* The kernel may round small BOs up to its page size. */
++   if (size > 2 * cs->initial_bo_size && bos->peak <= size / 4) {
++      TU_RMV(resource_destroy, cs->device, bo);
++      tu_bo_finish(cs->device, bo);
++      bos->bo_count = 0;
++      bos->start = NULL;
++      cs->next_bo_size =
++         MAX2(cs->initial_bo_size, util_next_power_of_two(bos->peak * 2));
++   }
++   bos->peak = bos->resets = 0;
++}
++
+ /**
+  * Reset a command stream to its initial state.  This discards all comand
+  * packets in \a cs, but does not necessarily release all resources.
+  */
+ void
+-tu_cs_reset(struct tu_cs *cs)
++tu_cs_reset(struct tu_cs *cs, bool release)
+ {
++   /* After a failure, cur points to tu_cs_fail_sink. */
++   const bool valid = cs->status == VK_SUCCESS;
++
+    cs->status = VK_SUCCESS;
+ 
+    if (cs->mode == TU_CS_MODE_EXTERNAL) {
+@@ -557,31 +610,21 @@ tu_cs_reset(struct tu_cs *cs)
+       return;
+    }
+ 
+-   for (uint32_t i = 0; i + 1 < cs->read_only.bo_count; ++i) {
+-      TU_RMV(resource_destroy, cs->device, cs->read_only.bos[i]);
+-      tu_bo_finish(cs->device, cs->read_only.bos[i]);
+-   }
+-
+-   for (uint32_t i = 0; i + 1 < cs->read_write.bo_count; ++i) {
+-      TU_RMV(resource_destroy, cs->device, cs->read_write.bos[i]);
+-      tu_bo_finish(cs->device, cs->read_write.bos[i]);
+-   }
+-
+    assert(!cs->writeable);
+ 
+-   if (cs->read_only.bo_count) {
+-      cs->read_only.bos[0] = cs->read_only.bos[cs->read_only.bo_count - 1];
+-      cs->read_only.bo_count = 1;
++   tu_cs_reset_bos(cs, &cs->read_only, cs->cur, valid, release);
++   tu_cs_reset_bos(cs, &cs->read_write, cs->read_write.start, valid, release);
+ 
++   if (cs->read_only.bo_count) {
+       cs->start = cs->cur = cs->reserved_end = static_cast<uint32_t *>(cs->read_only.bos[0]->map);
+       cs->end = cs->start + tu_sanitize_ib_size(cs->read_only.bos[0]->size /
+                                                 sizeof(uint32_t));
++   } else if (!cs->refcount_bo) {
++      /* After a failed first allocation, cur still points to the fail sink. */
++      cs->start = cs->cur = cs->reserved_end = cs->end = NULL;
+    }
+ 
+    if (cs->read_write.bo_count) {
+-      cs->read_write.bos[0] = cs->read_write.bos[cs->read_write.bo_count - 1];
+-      cs->read_write.bo_count = 1;
+-
+       cs->read_write.start = static_cast<uint32_t *>(cs->read_write.bos[0]->map);
+    }
+ 
+diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -76,6 +76,9 @@ struct tu_bo_array {
+    uint32_t bo_count;
+    uint32_t bo_capacity;
+    uint32_t *start;
++   /* Most dwords used and number of recordings since the last check. */
++   uint32_t peak;
++   uint32_t resets;
+ };
+ 
+ #define TU_COND_EXEC_STACK_SIZE 4
+@@ -118,6 +121,7 @@ struct tu_cs
+    /* Whether entries of this CS may be submitted to the kernel as IB1s. */
+    bool ib1;
+    uint32_t next_bo_size;
++   uint32_t initial_bo_size;
+    VkResult status;
+ 
+    struct tu_cs_entry *entries;
+@@ -350,7 +354,7 @@ tu_cs_draw_state(struct tu_cs *sub_cs, struct tu_cs *cs, uint32_t size)
+ }
+ 
+ void
+-tu_cs_reset(struct tu_cs *cs);
++tu_cs_reset(struct tu_cs *cs, bool release = false);
+ 
+ VkResult
+ tu_cs_add_entries(struct tu_cs *cs, struct tu_cs *target);
+@@ -403,6 +407,10 @@ tu_cs_get_call_size(const struct tu_cs *cs)
+ static inline void
+ tu_cs_sanity_check(const struct tu_cs *cs)
+ {
++   /* cur and reserved_end point to tu_cs_fail_sink then. */
++   if (cs->status != VK_SUCCESS)
++      return;
++
+    assert(cs->start <= cs->cur);
+    assert(cs->cur <= cs->reserved_end);
+    assert(cs->reserved_end <= cs->end);
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3314,6 +3314,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+       goto fail_pipeline_cache;
+    }
+ 
++   device->cs_reclaim = debug_get_bool_option("TU_CS_RECLAIM", true);
+    tu_cs_init(&device->sub_cs, device, TU_CS_MODE_SUB_STREAM, 1024, "device sub cs");
+ 
+    if (device->vk.enabled_features.performanceCounterQueryPools) {
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -358,6 +358,9 @@ struct tu_device
+    uint32_t device_idx;
+    int fd;
+ 
++   /* Free large command stream BOs after they were unused for a while. */
++   bool cs_reclaim;
++
+    struct ir3_compiler *compiler;
+ 
+    /* Backup in-memory cache to be used if the app doesn't provide one */

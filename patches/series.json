@@ -187,5 +187,12 @@
       "android"
     ],
     "summary": "Give empty descriptor sets no hardware slot in layouts beyond the limit, reject layouts that do not fit, and keep the sets of independent libraries when linking"
+  },
+  {
+    "file": "tu-cs-reclaim.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Free a command stream buffer after 16 recordings that needed a quarter of it or less. TU_CS_RECLAIM=0 disables this. Recover from a failed first allocation"
   }
 ]

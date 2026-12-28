@@ -245,6 +245,95 @@ static void sets_limit(Vk &vk)
    CHECK(!create(max + 1, 1, false, VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT));
 }
 
+// Record `draws` draws. Returns the result of vkEndCommandBuffer.
+static VkResult record(Vk &vk, VkCommandBuffer c, VkPipeline p, VkImageView color, int draws)
+{
+   vk.begin(c);
+   vk.rendering(c, color, VK_NULL_HANDLE);
+   vk.bind(c, p);
+   for (int i = 0; i < draws; i++) {
+      const float constants[4] = {i / 1000.0f, 0, 0, 0};
+      vk.fn<PFN_vkCmdSetBlendConstants>("vkCmdSetBlendConstants")(c, constants);
+      vk.draw(c, 3);
+   }
+   vk.end_rendering(c);
+   return vk.fn<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(c);
+}
+
+// One heavy recording, followed by many small ones.
+static void reclaim(Vk &vk)
+{
+   VkImageView color = vk.image(COLOR, COLOR_USE, VK_IMAGE_ASPECT_COLOR_BIT);
+   Vk::Gfx g;
+   g.fs = "color.frag";
+   g.color = COLOR;
+   g.blend = true;
+   VkPipeline p = vk.graphics(g);
+   auto reset = vk.fn<PFN_vkResetCommandBuffer>("vkResetCommandBuffer");
+   const int heavy = 40000;
+   std::vector<VkCommandBuffer> c;
+   auto all = [&](int draws, VkCommandBufferResetFlags flags = 0) {
+      for (VkCommandBuffer x : c) {
+         OK(reset(x, flags));
+         OK(record(vk, x, p, color, draws));
+      }
+      vk.submit(c);
+   };
+   for (int i = 0; i < 3; i++)
+      c.push_back(vk.cmd());
+
+   all(1);
+   printf("small %llu\n", (unsigned long long)kernel.bytes);
+   all(heavy);
+   printf("heavy %llu\n", (unsigned long long)kernel.bytes);
+   for (int i = 0; i < 40; i++)
+      all(1);
+   printf("after %llu\n", (unsigned long long)kernel.bytes);
+
+   // A heavy recording in every 8 keeps its largest BO.
+   for (int i = 0; i < 16; i++)
+      all(i % 8 ? 1 : heavy);
+   uint64_t n = kernel.allocations;
+   for (int i = 0; i < 80; i++)
+      all(i % 8 ? 1 : heavy / 4);
+   printf("alternating %llu\n", (unsigned long long)(kernel.allocations - n));
+   n = kernel.allocations;
+   for (int i = 0; i < 80; i++)
+      all(heavy / 4);
+   printf("steady %llu\n", (unsigned long long)(kernel.allocations - n));
+
+   // An explicit release does not wait.
+   all(heavy);
+   all(1);
+   all(1, VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
+   all(1);
+   printf("release %llu\n", (unsigned long long)kernel.bytes);
+
+   // Fail each allocation of a growing recording once, then record again.
+   int failures = 0;
+   for (int i = 0;; i++) {
+      for (int k = 0; k < 40; k++)
+         all(1);
+      OK(reset(c[0], 0));
+      kernel.fail_after = i;
+      VkResult r = record(vk, c[0], p, color, heavy);
+      const bool hit = kernel.fail_after < 0;
+      kernel.fail_after = -1;
+      CHECK(r == (hit ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS));
+      if (!hit)
+         break;
+      failures++;
+      // The failed recording says nothing about the size, and the next one works.
+      OK(reset(c[0], 0));
+      OK(record(vk, c[0], p, color, heavy));
+      vk.submit({c[0]});
+   }
+   printf("failures %d\n", failures);
+   for (int i = 0; i < 40; i++)
+      all(1);
+   printf("final %llu\n", (unsigned long long)kernel.bytes);
+}
+
 int main(int argc, char **argv)
 {
    CHECK(argc == 4);
@@ -256,6 +345,8 @@ int main(int argc, char **argv)
       indirect(vk, s.substr(9));
    else if (s == "sets-compute")
       sets_compute(vk);
+   else if (s == "reclaim")
+      reclaim(vk);
    else if (s == "sets-graphics")
       sets_graphics(vk, false, false);
    else if (s == "sets-library")
