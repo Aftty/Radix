@@ -37,6 +37,12 @@ class IndependentBuild(unittest.TestCase):
             for marker in ('dd-turnip', 'droid-deck', 'droiddeck', 'dd_version'):
                 self.assertNotIn(marker, source, f.name)
 
+    def test_notice_version(self):
+        version = (ROOT / 'VERSION').read_text().strip()
+        notice = (ROOT / 'NOTICE').read_text(encoding='utf-8')
+        self.assertEqual(notice.splitlines()[0], 'Radix v' + version)
+        self.assertIn('https://github.com/Aftty/Radix/tree/v' + version + '\n', notice)
+
     def test_project_credits(self):
         for name in ('README.md', 'NOTICE', 'CREDITS.txt'):
             body = (ROOT / name).read_text(encoding='utf-8')
