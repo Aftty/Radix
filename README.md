@@ -1,8 +1,8 @@
 # Radix 1.1 development
 
-This branch builds Android ARM64/KGSL test drivers. See the [1.1 handoff](docs/1.1-handoff.md) for the two comparison builds, checksums, experimental options and hardware limits. The published release notes and download links below apply to r2.
+This branch builds Android ARM64/KGSL test drivers. See the [1.1 handoff](docs/1.1-handoff.md) for the comparison builds, checksums, experimental options and hardware limits. Test A840 imports with dev.1.1 first, then compare with dev.2.1. The published release notes and download links below apply to r2.
 
-이 브랜치는 1.1 개발용입니다. [인계 문서](docs/1.1-handoff.md)에 dev.1과 dev.2의 차이, 검사 결과, 미검증 항목과 복원 절차가 있습니다. 아래 배포 안내와 다운로드는 r2 기준입니다.
+이 브랜치는 1.1 개발용입니다. [인계 문서](docs/1.1-handoff.md)에 개발 빌드별 차이, 검사 결과, 미검증 항목과 복원 절차가 있습니다. A840 화면은 dev.1.1부터 확인하고 dev.2.1과 비교합니다. 아래 배포 안내와 다운로드는 r2 기준입니다.
 
 # Radix v1.0.0-r2 (Credits)
 
