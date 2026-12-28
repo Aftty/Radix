@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Run the patched Turnip on Mesa's no-op Freedreno DRM shim and check the
+command stream it records.
+
+The driver is built for the host with the MSM backend and assertions. No GPU
+executes the stream, so this shows what the driver asks the GPU to do and
+nothing about the picture, speed or the KGSL backend.
+
+usage: python3 tests/test_driver.py MESA_DIR [BUILD_DIR]
+"""
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).with_name('driver')
+CHIPS = {'A840': 'ffff44050A31', 'A840 2-slice': 'ffff44050A21',
+         'A830': '44050001', 'A740': '43050a01', 'A630': '6030001'}
+LIBRARY = 'src/freedreno/vulkan/libvulkan_freedreno.so'
+SHIM = 'src/freedreno/drm-shim/libfreedreno_noop_drm_shim.so'
+DUMP = 'src/freedreno/decode/cffdump'
+SHADERS = [('full.vert', 'full.vert', ()), ('color.frag', 'color.frag', ()),
+           ('empty.comp', 'empty.comp', ()),
+           ('sets012.comp', 'sets.comp', ('A=0', 'B=1', 'C=2')),
+           ('sets039.comp', 'sets.comp', ('A=0', 'B=3', 'C=9', 'D=4')),
+           ('sets1.vert', 'sets.vert', ('B=1',)), ('sets9.vert', 'sets.vert', ('B=9',)),
+           ('sets0.frag', 'sets.frag', ('A=0',))]
+OPTIONS = {'buildtype': 'debugoptimized', 'platforms': '', 'glx': 'disabled', 'egl': 'disabled',
+           'gallium-drivers': '', 'vulkan-drivers': 'freedreno', 'freedreno-kmds': 'msm',
+           'tools': 'freedreno,drm-shim', 'llvm': 'disabled', 'gbm': 'disabled', 'opengl': 'false',
+           'gles1': 'disabled', 'gles2': 'disabled', 'video-codecs': '', 'wrap_mode': 'nodownload',
+           'cpp_args': '''['-DRADIX_BUILD_VERSION="host-test"']'''}
+
+
+def check(ok, reason):
+    if not ok:
+        raise AssertionError(reason)
+
+
+def build(mesa, out):
+    # Archive timestamps before 1980 or after 2038 break the register headers.
+    for f in (mesa / 'src/freedreno/registers/adreno').glob('*.xml'):
+        os.utime(f)
+    if not (out / 'build.ninja').is_file():
+        subprocess.run(['meson', 'setup', out, mesa, *(f'-D{k}={v}' for k, v in OPTIONS.items())],
+                       check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['ninja', '-C', out, '-j', os.getenv('BUILD_JOBS', '4'), LIBRARY, SHIM, DUMP],
+                   check=True, stdout=subprocess.DEVNULL)
+
+
+class Draw(dict):
+    """Registers at a draw or dispatch, with the packets and shader
+    instructions since the previous one."""
+    def __init__(self, regs, count, packets, bases):
+        super().__init__(regs)
+        self.count, self.packets, self.bases = count, packets, bases
+
+
+def parse(text):
+    regs, packets, bases, draws, draw = {}, [], set(), [], None
+    for line in text.splitlines():
+        opcode = re.match(r'\s+opcode: (CP_\w+)', line)
+        reg = re.match(r'\s+([A-Z][A-Z0-9_]+(?:\[\w+\])?(?:[.]\w+)?): (.*)', line)
+        count = re.match(r'\s+\{ NUM_INDICES = (\w+) \}|\s+\{ NGROUPS_X = (\w+) \}', line)
+        if opcode:
+            packets.append(opcode[1])
+            draw = opcode[1] if opcode[1].startswith(('CP_DRAW_', 'CP_EXEC_CS')) else None
+            if draw and draw != 'CP_DRAW_INDX_OFFSET' and draw != 'CP_EXEC_CS':
+                draws.append(Draw(regs, 0, packets, bases))
+                packets, bases, draw = [], set(), None
+        elif count and draw:
+            draws.append(Draw(regs, int(count[1] or count[2], 0), packets, bases))
+            packets, bases, draw = [], set(), None
+        elif reg:
+            regs[reg[1]] = reg[2]
+        elif re.match(r'\s+:\d:', line):
+            bases |= {int(n) for n in re.findall(r'[.]base(\d)', line)}
+    return draws
+
+
+class Runner:
+    def __init__(self, build, tmp):
+        self.build, self.tmp = build, tmp
+        self.exe, self.spv = tmp / 'driver', tmp / 'spv'
+        self.spv.mkdir()
+        for name, source, defines in SHADERS:
+            subprocess.run(['glslangValidator', '-V', '--target-env', 'vulkan1.3',
+                            *('-D' + d for d in defines), HERE / 'shaders' / source,
+                            '-o', self.spv / (name + '.spv')], check=True, stdout=subprocess.DEVNULL)
+
+    def compile(self, mesa):
+        subprocess.run(['c++', '-std=c++17', '-O1', '-Wall', '-I', mesa / 'include',
+                        HERE / 'driver.cc', '-o', self.exe, '-ldl'], check=True)
+
+    def __call__(self, scenario, chip, **env):
+        with tempfile.TemporaryDirectory(dir=self.tmp) as out:
+            env = dict(os.environ, FD_CHIP_ID=CHIPS[chip], MESA_SHADER_CACHE_DISABLE='true',
+                       FD_RD_DUMP='enable', FD_RD_DUMP_PATH=out, LD_PRELOAD=str(self.build / SHIM), **env)
+            run = subprocess.run([self.exe, self.build / LIBRARY, self.spv, scenario],
+                                 env=env, capture_output=True, text=True)
+            check(run.returncode == 0, f'{scenario} on {chip}: {run.returncode} {run.stderr[-600:]}')
+            draws = []
+            for rd in sorted(Path(out).glob('*.rd')):
+                text = subprocess.run([self.build / DUMP, '--no-color', rd], check=True,
+                                      capture_output=True).stdout.decode(errors='replace')
+                draws += parse(text)
+        return draws, run.stdout
+
+
+def app_draws(draws):
+    # vkCmdDraw in driver.cc uses 3, 6 and 9 vertices. Clears use 2 (rectangles).
+    return {d.count: d for d in draws if d.count in (3, 6, 9)}
+
+
+def address(value):
+    m = re.search(r'ADDR = (\w+)', value)
+    return int(m[1], 0) if m else None
+
+
+def blend(run, chip):
+    for mode in ('control', 'depth', 'same', 'static'):
+        draws = app_draws(run('blend-' + mode, chip)[0])
+        reg = next(k for k in draws[9] if k.startswith('RB_BLEND_CONSTANT_RED'))
+        for n in (3, 9):
+            check(float(draws[n][reg]) == 0.25, f'{chip} {mode}: draw {n} has {draws[n][reg]}')
+        if mode == 'static':
+            check(float(draws[6][reg]) == 0.125, f'{chip}: static blend constant')
+
+
+def indirect(run, chip):
+    # Mesa's invalidate code: A7xx indirect draws wait for the ME implicitly,
+    # A8xx and the A6xx parts with the firmware quirk do not.
+    packets = ['CP_WAIT_FOR_IDLE'] + ['CP_WAIT_FOR_ME'] * (not chip.startswith('A7'))
+    for mode in ('same', 'split', 'suspend'):
+        draws, _ = run('indirect-' + mode, chip)
+        first = next(i for i, d in enumerate(draws) if 'CP_EXEC_CS' in d.packets)
+        last = next(i for i, d in enumerate(draws) if any(p.startswith('CP_DRAW_INDIRECT') for p in d.packets))
+        between = [p for d in draws[first + 1:last + 1] for p in d.packets]
+        for packet in packets:
+            check(packet in between, f'{chip} {mode}: no {packet} before the indirect draw')
+
+
+def sets(run, chip):
+    def slots(draw, stage):
+        return {i: a for i in range(8)
+                if (a := address(draw.get(f'SP_{stage}_BINDLESS_BASE[{hex(i) if i else 0}].DESCRIPTOR', '')))}
+
+    run('sets-limit', chip)
+    reserved = 4 if chip.startswith('A6') else 7
+    dispatches = [d for d in run('sets-compute', chip)[0] if 'CP_EXEC_CS' in d.packets]
+    check([d.count for d in dispatches] == [1, 2, 3], f'{chip}: dispatches')
+    a, b, c = (slots(d, 'CS') for d in dispatches)
+    for s in (a, b, c):
+        # Allocated in reverse order, so set A has the highest address.
+        check(s[0] > s[1] > s[2], f'{chip}: slots {s}')
+        check([s[i] for i in range(3)] == [a[i] for i in range(3)], f'{chip}: slots changed')
+    check(reserved not in a and reserved in b, f'{chip}: dynamic descriptors')
+    check(dispatches[0].bases == {0, 1, 2}, f'{chip}: shader sets {dispatches[0].bases}')
+    check(dispatches[1].bases == {0, 1, 2, reserved}, f'{chip}: shader sets {dispatches[1].bases}')
+    for mode in ('graphics', 'library', 'independent'):
+        draw = app_draws(run('sets-' + mode, chip)[0])[3]
+        s = slots(draw, 'GFX')
+        check(s[0] > s[1], f'{chip} {mode}: slots {s}')
+        check(draw.bases == {0, 1}, f'{chip} {mode}: shader sets {draw.bases}')
+
+
+CHECKS = [blend, indirect]
+
+
+def main(mesa, out):
+    build(mesa, out)
+    with tempfile.TemporaryDirectory() as tmp:
+        run = Runner(out, Path(tmp))
+        run.compile(mesa)
+        for test in CHECKS:
+            for chip in CHIPS:
+                test(run, chip)
+            print(f'{mesa} {test.__name__}: command stream checks passed on', ', '.join(CHIPS))
+
+
+if __name__ == '__main__':
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit(__doc__)
+    source = Path(sys.argv[1]).resolve()
+    if len(sys.argv) == 3:
+        main(source, Path(sys.argv[2]).resolve())
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            main(source, Path(directory))

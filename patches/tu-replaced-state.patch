@@ -1,0 +1,72 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -5971,6 +5971,20 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
+ 
+    vk_cmd_set_dynamic_graphics_state(&cmd->vk,
+                                      &gfx_pipeline->dynamic_state);
++
++   /* The last pipeline may have emitted empty blend state because it has no
++    * color attachments. That is not a static state, so the values set by the
++    * application before it are still valid, and setting the same values again
++    * would not make them dirty either. Emit them again from now on.
++    */
++   BITSET_DECLARE(replaced, MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX);
++   BITSET_AND(replaced, cmd->state.pipeline_replaced_state,
++              cmd->vk.dynamic_graphics_state.set);
++   BITSET_OR(cmd->vk.dynamic_graphics_state.dirty,
++             cmd->vk.dynamic_graphics_state.dirty, replaced);
++   BITSET_COPY(cmd->state.pipeline_replaced_state,
++               pipeline->replaced_state_mask);
++
+    cmd->state.program = &pipeline->program;
+ 
+    cmd->state.load_state = pipeline->load_state;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -640,6 +640,9 @@ struct tu_cmd_state
+    bool pipeline_blend_lrz, pipeline_bandwidth, pipeline_disable_fs;
+    uint32_t pipeline_draw_states;
+ 
++   /* replaced_state_mask of the graphics pipeline which is bound. */
++   BITSET_DECLARE(pipeline_replaced_state, MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX);
++
+    /* VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT and
+     * VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT are allowed to run simultaniously,
+     * but they use the same {START,STOP}_PRIMITIVE_CTRS control.
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -4255,6 +4255,15 @@ tu_pipeline_builder_emit_state(struct tu_pipeline_builder *builder,
+       BITSET_CLEAR(remove, MESA_VK_DYNAMIC_CB_BLEND_EQUATIONS);
+       BITSET_CLEAR(remove, MESA_VK_DYNAMIC_CB_WRITE_MASKS);
+       BITSET_CLEAR(remove, MESA_VK_DYNAMIC_CB_BLEND_CONSTANTS);
++
++      BITSET_SET(pipeline->replaced_state_mask, MESA_VK_DYNAMIC_CB_LOGIC_OP_ENABLE);
++      BITSET_SET(pipeline->replaced_state_mask, MESA_VK_DYNAMIC_CB_LOGIC_OP);
++      BITSET_SET(pipeline->replaced_state_mask, MESA_VK_DYNAMIC_CB_ATTACHMENT_COUNT);
++      BITSET_SET(pipeline->replaced_state_mask, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES);
++      BITSET_SET(pipeline->replaced_state_mask, MESA_VK_DYNAMIC_CB_BLEND_ENABLES);
++      BITSET_SET(pipeline->replaced_state_mask, MESA_VK_DYNAMIC_CB_BLEND_EQUATIONS);
++      BITSET_SET(pipeline->replaced_state_mask, MESA_VK_DYNAMIC_CB_WRITE_MASKS);
++      BITSET_SET(pipeline->replaced_state_mask, MESA_VK_DYNAMIC_CB_BLEND_CONSTANTS);
+    }
+    DRAW_STATE_COND(rast, TU_DYNAMIC_STATE_RAST,
+                    pipeline_contains_all_shader_state(pipeline) &&
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -209,6 +209,12 @@ struct tu_pipeline
+ 
+    BITSET_DECLARE(static_state_mask, MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX);
+ 
++   /* State which the pipeline replaced with an empty value although it does
++    * not specify it. Binding the pipeline leaves the value the application
++    * set for it valid, so the next pipeline has to emit that value again.
++    */
++   BITSET_DECLARE(replaced_state_mask, MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX);
++
+    struct {
+       bool raster_order_attachment_access;
+    } ds;

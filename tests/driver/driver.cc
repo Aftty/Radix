@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// usage: driver ICD SHADERS SCENARIO. See test_driver.py for the checks.
+#include "vk.h"
+
+static const VkFormat COLOR = VK_FORMAT_R8G8B8A8_UNORM, DEPTH = VK_FORMAT_D32_SFLOAT;
+static const VkImageUsageFlags COLOR_USE = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                               DEPTH_USE = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+
+// The value set by vkCmdSetBlendConstants stays valid when a pipeline that
+// does not specify blend constants statically is bound. A pipeline without
+// colour attachments has no colour blend state at all.
+static void blend_constants(Vk &vk, const std::string &mode)
+{
+   VkImageView color = vk.image(COLOR, COLOR_USE, VK_IMAGE_ASPECT_COLOR_BIT);
+   VkImageView depth = vk.image(DEPTH, DEPTH_USE, VK_IMAGE_ASPECT_DEPTH_BIT);
+   Vk::Gfx g;
+   g.fs = "color.frag";
+   g.color = COLOR;
+   g.blend = true;
+   VkPipeline blended = vk.graphics(g);
+   Vk::Gfx d;
+   d.depth = DEPTH;
+   VkPipeline depth_only = vk.graphics(d);
+
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   const float constants[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+   vk.fn<PFN_vkCmdSetBlendConstants>("vkCmdSetBlendConstants")(c, constants);
+   vk.rendering(c, color, VK_NULL_HANDLE);
+   vk.bind(c, blended);
+   vk.draw(c, 3);
+   vk.end_rendering(c);
+   if (mode == "static") {
+      g.blend_constants_dynamic = false;
+      vk.rendering(c, color, VK_NULL_HANDLE);
+      vk.bind(c, vk.graphics(g));
+      vk.draw(c, 6);
+      vk.end_rendering(c);
+   } else if (mode != "control") {
+      vk.rendering(c, VK_NULL_HANDLE, depth);
+      vk.bind(c, depth_only);
+      vk.draw(c, 6);
+      vk.end_rendering(c);
+   }
+   vk.rendering(c, color, VK_NULL_HANDLE);
+   if (mode == "static" || mode == "same")
+      vk.fn<PFN_vkCmdSetBlendConstants>("vkCmdSetBlendConstants")(c, constants);
+   vk.bind(c, blended);
+   vk.draw(c, 9);
+   vk.end_rendering(c);
+   vk.end(c);
+   vk.submit({c});
+}
+
+// Compute writes the draw arguments. The barrier is in the first command
+// buffer, the indirect draw in the second.
+static void indirect(Vk &vk, const std::string &mode)
+{
+   VkImageView color = vk.image(COLOR, COLOR_USE, VK_IMAGE_ASPECT_COLOR_BIT);
+   Vk::Gfx g;
+   g.fs = "color.frag";
+   g.color = COLOR;
+   VkPipeline p = vk.graphics(g);
+   VkPipeline cs = vk.compute("empty.comp", vk.layout({}));
+   VkBuffer args = vk.buffer(256, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+   VkCommandBuffer a = vk.cmd(), b = vk.cmd();
+   vk.begin(a);
+   vk.bind(a, cs, VK_PIPELINE_BIND_POINT_COMPUTE);
+   vk.fn<PFN_vkCmdDispatch>("vkCmdDispatch")(a, 1, 1, 1);
+   VkMemoryBarrier2 mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+   mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+   mb.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+   mb.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+   mb.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+   VkDependencyInfo di = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+   di.memoryBarrierCount = 1;
+   di.pMemoryBarriers = &mb;
+   if (mode != "nobarrier")
+      vk.fn<PFN_vkCmdPipelineBarrier2>("vkCmdPipelineBarrier2")(a, &di);
+   bool chain = mode == "suspend";
+   VkCommandBuffer d = mode == "same" ? a : b;
+   if (chain) {
+      vk.rendering(a, color, VK_NULL_HANDLE, VK_RENDERING_SUSPENDING_BIT);
+      vk.end_rendering(a);
+   }
+   if (d == b) {
+      vk.end(a);
+      vk.begin(b);
+   }
+   vk.rendering(d, color, VK_NULL_HANDLE, chain ? VK_RENDERING_RESUMING_BIT : 0);
+   vk.bind(d, p);
+   vk.fn<PFN_vkCmdDrawIndirect>("vkCmdDrawIndirect")(d, args, 0, 2, 16);
+   vk.end_rendering(d);
+   vk.end(d);
+   if (d == b)
+      vk.submit({a, b});
+   else
+      vk.submit({a});
+}
+
+static const VkDescriptorType SSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                              UBO = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                              DYN = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+
+// Three sets with 1, 2 and 4 storage buffers and possibly a dynamic uniform
+// buffer. They are allocated in the reverse order, so the distance between
+// the addresses in the command stream identifies them. `where` holds the set
+// numbers, all other sets of the layout are empty.
+struct Sets {
+   Vk &vk;
+   VkDescriptorPool pool;
+   VkDescriptorSetLayout empty_layout, layouts[4];
+   VkDescriptorSet empty, sets[4];
+
+   Sets(Vk &vk) : vk(vk), pool(vk.descriptor_pool())
+   {
+      const uint32_t counts[] = {1, 2, 4, 1};
+      VkBuffer buf = vk.buffer(4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+      empty_layout = vk.set_layout(SSBO, 0);
+      empty = vk.descriptor_set(pool, empty_layout, SSBO, 0, buf);
+      for (int i = 3; i >= 0; i--) {
+         VkDescriptorType type = i == 3 ? DYN : SSBO;
+         layouts[i] = vk.set_layout(type, counts[i]);
+         sets[i] = vk.descriptor_set(pool, layouts[i], type, counts[i], buf);
+      }
+   }
+   VkPipelineLayout layout(uint32_t count, const std::vector<uint32_t> &where)
+   {
+      std::vector<VkDescriptorSetLayout> l(count, empty_layout);
+      for (size_t i = 0; i < where.size(); i++)
+         l[where[i]] = layouts[i];
+      return vk.layout(l);
+   }
+   void bind(VkCommandBuffer c, VkPipelineLayout l, const std::vector<uint32_t> &where,
+             VkPipelineBindPoint point = VK_PIPELINE_BIND_POINT_COMPUTE)
+   {
+      const uint32_t offset = 256;
+      for (size_t i = 0; i < where.size(); i++)
+         vk.fn<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(
+            c, point, l, where[i], 1, &sets[i], i == 3 ? 1 : 0, &offset);
+   }
+   void dispatch(VkCommandBuffer c, VkPipeline p, uint32_t x)
+   {
+      vk.bind(c, p, VK_PIPELINE_BIND_POINT_COMPUTE);
+      vk.fn<PFN_vkCmdDispatch>("vkCmdDispatch")(c, x, 1, 1);
+   }
+};
+
+static void sets_compute(Vk &vk)
+{
+   Sets s(vk);
+   VkPipelineLayout small = s.layout(3, {0, 1, 2}), sparse = s.layout(12, {0, 3, 9, 4});
+   VkPipeline a = vk.compute("sets012.comp", small), b = vk.compute("sets039.comp", sparse);
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   s.bind(c, small, {0, 1, 2});
+   s.dispatch(c, a, 1);
+   s.bind(c, sparse, {0, 3, 9, 4});
+   s.dispatch(c, b, 2);
+   // Set 0 is compatible and still bound, sets 1 and 2 are not.
+   s.bind(c, small, {0, 1, 2});
+   s.dispatch(c, a, 3);
+   vk.end(c);
+   vk.submit({c});
+}
+
+// The same with a graphics pipeline, linked from libraries if `libs`. The
+// libraries only know their own set when `independent`, and the final pipeline
+// gets no layout.
+static void sets_graphics(Vk &vk, bool libs, bool independent)
+{
+   Sets s(vk);
+   VkImageView color = vk.image(COLOR, COLOR_USE, VK_IMAGE_ASPECT_COLOR_BIT);
+   const uint32_t n = independent ? 2 : 12, vs_set = independent ? 1 : 9;
+   s.layouts[0] = vk.set_layout(UBO, 1);
+   s.sets[0] = vk.descriptor_set(s.pool, s.layouts[0], UBO, 1, vk.buffer(4096, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT));
+   VkPipelineLayout l = s.layout(n, {0, vs_set});
+   Vk::Gfx g;
+   g.vs = independent ? "sets1.vert" : "sets9.vert";
+   g.fs = "sets0.frag";
+   g.color = COLOR;
+   g.layout = l;
+   VkPipeline p;
+   if (libs) {
+      const VkPipelineLayoutCreateFlags ind = VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT;
+      Vk::Gfx a = g, b = g, f;
+      a.library = VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT |
+                  VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
+      b.library = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT;
+      if (independent) {
+         a.layout = vk.layout({VK_NULL_HANDLE, s.layouts[1]}, ind);
+         b.layout = vk.layout({s.layouts[0], VK_NULL_HANDLE}, ind);
+      }
+      Vk::Gfx o = g;
+      o.library = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
+      if (independent)
+         o.layout = vk.layout({}, ind);
+      f.link = {vk.graphics(b), vk.graphics(a), vk.graphics(o)};
+      p = vk.link(f);
+   } else {
+      p = vk.graphics(g);
+   }
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   s.bind(c, l, {0, vs_set}, VK_PIPELINE_BIND_POINT_GRAPHICS);
+   vk.rendering(c, color, VK_NULL_HANDLE);
+   vk.bind(c, p);
+   vk.draw(c, 3);
+   vk.end_rendering(c);
+   vk.end(c);
+   vk.submit({c});
+}
+
+static void sets_limit(Vk &vk)
+{
+   Sets s(vk);
+   VkPhysicalDeviceProperties props;
+   vk.fn<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties")(vk.phys, &props);
+   const uint32_t max = props.limits.maxBoundDescriptorSets;
+   printf("maxBoundDescriptorSets %u\n", max);
+   auto create = [&](uint32_t count, uint32_t used, bool dynamic, VkPipelineLayoutCreateFlags flags = 0) {
+      std::vector<VkDescriptorSetLayout> l(count, s.empty_layout);
+      for (uint32_t i = 0; i < used; i++)
+         l[count - 1 - i] = s.layouts[0];
+      if (dynamic)
+         l[0] = s.layouts[3];
+      VkResult r;
+      VkPipelineLayout p = vk.layout(l, flags, &r);
+      if (r == VK_SUCCESS)
+         vk.fn<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(vk.dev, p, nullptr);
+      return r == VK_SUCCESS;
+   };
+   CHECK(create(0, 0, false));
+   CHECK(create(max, max, false));
+   CHECK(create(max, max - 1, true));
+   CHECK(create(max, max, false, VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT));
+   // The reserved slot is free without dynamic descriptors.
+   CHECK(create(max + 1, max + 1, false));
+   CHECK(create(16, max, false));
+   CHECK(create(16, max, true));
+   CHECK(!create(max + 2, max + 2, false));
+   CHECK(!create(16, max + 1, true));
+   CHECK(!create(17, 0, false));
+   CHECK(!create(64, 1, false));
+   CHECK(!create(max + 1, 1, false, VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT));
+}
+
+int main(int argc, char **argv)
+{
+   CHECK(argc == 4);
+   Vk vk(argv[1], argv[2]);
+   std::string s = argv[3];
+   if (s.rfind("blend-", 0) == 0)
+      blend_constants(vk, s.substr(6));
+   else if (s.rfind("indirect-", 0) == 0)
+      indirect(vk, s.substr(9));
+   else if (s == "sets-compute")
+      sets_compute(vk);
+   else if (s == "sets-graphics")
+      sets_graphics(vk, false, false);
+   else if (s == "sets-library")
+      sets_graphics(vk, true, false);
+   else if (s == "sets-independent")
+      sets_graphics(vk, true, true);
+   else if (s == "sets-limit")
+      sets_limit(vk);
+   else
+      CHECK(!"unknown scenario");
+   printf("%s ok\n", s.c_str());
+   fflush(stdout);
+   _Exit(0);
+}

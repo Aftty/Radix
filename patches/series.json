@@ -173,5 +173,12 @@
       "android"
     ],
     "summary": "Exclude both vertex and fragment shaders with subgroup dependencies from the A830/831 split experiment."
+  },
+  {
+    "file": "tu-replaced-state.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Emit blend constants and other color blend state again after a pipeline without color attachments replaced them"
   }
 ]

@@ -1,0 +1,17 @@
+#version 450
+// Storage buffers in sets A, B and C and a dynamic uniform buffer in set D.
+layout(local_size_x = 1) in;
+layout(set = A, binding = 0) buffer Out { uint value; } dst;
+layout(set = B, binding = 0) buffer In1 { uint value; } b[2];
+layout(set = C, binding = 0) buffer In2 { uint value; } c[4];
+#ifdef D
+layout(set = D, binding = 0) uniform Dyn { uint value; } d;
+#endif
+void main()
+{
+   uint x = b[1].value + c[3].value;
+#ifdef D
+   x += d.value;
+#endif
+   dst.value = x;
+}

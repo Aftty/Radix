@@ -12,6 +12,9 @@ for suite in lto memory pass_key records draw shaders display; do
     python3 "tests/test_$suite.py" "$work/mesa"
 done
 python3 tests/test_android_probe.py "$work/mesa" "$work/radix-probe"
+# Host build of the patched driver. Needs a C++ compiler, libdrm, libarchive,
+# flex, bison and glslangValidator.
+python3 tests/test_driver.py "$work/mesa"
 python3 scripts/android.py "$work"
 python3 scripts/package.py "$work" "$work/out" dist
 python3 tests/check_zip.py
