@@ -349,7 +349,11 @@ static void sets_limit(Vk &vk)
    CHECK(!create(16, max + 1, true));
    CHECK(!create(17, 0, false));
    CHECK(!create(64, 1, false));
-   CHECK(!create(max + 1, 1, false, VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT));
+   // Independent sets keep their numbers, so empty sets take slots as well.
+   const VkPipelineLayoutCreateFlags ind = VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT;
+   CHECK(create(max + 1, max + 1, false, ind));
+   CHECK(!create(max + 1, 1, true, ind));
+   CHECK(!create(max + 2, 1, false, ind));
 }
 
 // Record `draws` draws. Returns the result of vkEndCommandBuffer.

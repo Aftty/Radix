@@ -250,36 +250,40 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
 diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
 --- a/src/freedreno/vulkan/tu_descriptor_set.cc
 +++ b/src/freedreno/vulkan/tu_descriptor_set.cc
-@@ -543,19 +543,62 @@ blake3_update_descriptor_set_layout(blake3_hasher *ctx,
+@@ -543,19 +543,66 @@ blake3_update_descriptor_set_layout(blake3_hasher *ctx,
   * just multiple descriptor set layouts pasted together.
   */
  
 -void
 -tu_pipeline_layout_init(struct tu_pipeline_layout *layout)
 +/* Layouts within the limit use the set number as the slot. Beyond it, skip the
-+ * sets without descriptors in descriptor set memory. Libraries with
-+ * independent sets and NULL set layouts don't tell which sets are empty.
++ * sets without descriptors in descriptor set memory. With independent sets or
++ * NULL set layouts, another library may know more, so keep the set numbers as
++ * slots. The slot reserved for dynamic descriptors is usable without them.
 + */
 +static bool
 +tu_pipeline_layout_init_slots(const struct tu_physical_device *pdev,
 +                              struct tu_pipeline_layout *layout)
- {
++{
 +   struct tu_set_slots *slots = &layout->slots;
 +
 +   *slots = (struct tu_set_slots) {};
 +   if (layout->num_sets <= pdev->usable_sets)
 +      return true;
-+   if (layout->num_sets > TU_MAX_LAYOUT_SETS || layout->independent_sets)
++   if (layout->num_sets > TU_MAX_LAYOUT_SETS)
 +      return false;
++
++   bool keep_numbers = layout->independent_sets;
++   for (unsigned s = 0; s < layout->num_sets; s++)
++      keep_numbers |= !layout->set[s].layout;
 +
 +   slots->compact = true;
 +   memset(slots->slot, TU_NO_SET_SLOT, sizeof(slots->slot));
 +   for (unsigned s = 0; s < layout->num_sets; s++) {
 +      const struct tu_descriptor_set_layout *set_layout = layout->set[s].layout;
-+      if (!set_layout)
-+         return false;
-+      slots->has_dynamic |= set_layout->dynamic_offset_size > 0;
-+      if (set_layout->size > 0)
++      if (set_layout)
++         slots->has_dynamic |= set_layout->dynamic_offset_size > 0;
++      if (keep_numbers || set_layout->size > 0)
 +         slots->slot[s] = slots->num_slots++;
 +   }
 +
@@ -292,7 +296,7 @@ diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu
 +bool
 +tu_pipeline_layout_init(const struct tu_physical_device *pdev,
 +                        struct tu_pipeline_layout *layout)
-+{
+ {
 +   if (!tu_pipeline_layout_init_slots(pdev, layout))
 +      return false;
 +
@@ -316,7 +320,7 @@ diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu
  }
  
  VKAPI_ATTR VkResult VKAPI_CALL
-@@ -570,6 +613,11 @@ tu_CreatePipelineLayout(VkDevice _device,
+@@ -570,6 +617,11 @@ tu_CreatePipelineLayout(VkDevice _device,
     assert(pCreateInfo->sType ==
            VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
  
@@ -328,7 +332,7 @@ diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu
     layout = static_cast<struct tu_pipeline_layout *>(vk_object_alloc(
        &device->vk, pAllocator, sizeof(*layout),
        VK_OBJECT_TYPE_PIPELINE_LAYOUT));
-@@ -581,11 +629,10 @@ tu_CreatePipelineLayout(VkDevice _device,
+@@ -581,11 +633,10 @@ tu_CreatePipelineLayout(VkDevice _device,
        VK_FROM_HANDLE(tu_descriptor_set_layout, set_layout,
                       pCreateInfo->pSetLayouts[set]);
  
@@ -342,7 +346,7 @@ diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu
  
     layout->push_constant_size = 0;
  
-@@ -597,7 +644,17 @@ tu_CreatePipelineLayout(VkDevice _device,
+@@ -597,7 +648,17 @@ tu_CreatePipelineLayout(VkDevice _device,
  
     layout->push_constant_size = align(layout->push_constant_size, 16);
  
@@ -361,7 +365,7 @@ diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu
  
     *pPipelineLayout = tu_pipeline_layout_to_handle(layout);
  
-@@ -1643,7 +1700,7 @@ tu_CreateDescriptorUpdateTemplate(
+@@ -1643,7 +1704,7 @@ tu_CreateDescriptorUpdateTemplate(
        /* descriptorSetLayout should be ignored for push descriptors
         * and instead it refers to pipelineLayout and set.
         */
