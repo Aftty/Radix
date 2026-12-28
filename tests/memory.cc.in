@@ -21,8 +21,9 @@ struct tu_memory_heap { uint64_t size = 8192 * MiB; };
 struct tu_physical_device {
    tu_memory_heap heap;
    uint64_t used = 0, *memory_budget = &used;
-   uint64_t mem_available = 0, mem_available_at = 0;
-   bool a840_skip_reserve = false;
+   uint64_t radix_budget_sample = 0, radix_guard_bytes = 0;
+   bool radix_budget_enabled = false;
+   int vk = 1;
 };
 struct tu_device { tu_physical_device *physical_device; bool bo_sizes = false; };
 
@@ -32,41 +33,65 @@ bool debug_get_bool_option(const char *key, bool fallback) {
    assert(!strcmp(key, "TU_A840_BUDGET_RESERVE") && fallback);
    return reserve;
 }
-void configure(tu_physical_device *device, const char *fd_name) {
-   // RESERVE
-}
+static int reads, total_reads;
+static bool fail_read;
 uint64_t os_time_get_nano() { return now; }
-bool os_get_total_physical_memory(uint64_t *out) { *out = total; return total != 0; }
-bool os_get_available_system_memory(uint64_t *out) { *out = available; return true; }
+bool os_get_total_physical_memory(uint64_t *out) { ++total_reads; *out = total; return total != 0; }
+bool os_get_available_system_memory(uint64_t *out) {
+   ++reads;
+   *out = available;
+   return !fail_read;
+}
+void
+// RESERVE
 uint64_t
 // BUDGET
-bool
+uint64_t vk_physical_device_heap_budget_from_system(int *, float fraction, uint64_t size, uint64_t used) {
+   return vk_physical_device_heap_budget(available, fraction, size, used);
+}
+uint64_t
 // AVAILABLE
 VkDeviceSize
 // QUERY
 
 void test_budget() {
    tu_physical_device gpu;
-   configure(&gpu, "Adreno (TM) 840");
+   radix_init_budget(&gpu, "Adreno (TM) 840");
+   assert(total_reads == 1);
    const uint64_t used = 6407 * MiB;
    available = 437 * MiB;
    assert(tu_get_budget_memory(&gpu, used) == used);
    available = total / 8 + 1000 * MiB;
-   now += 99999999;
-   assert(tu_get_budget_memory(&gpu, used) == used);
+   now = 99999999;
+   assert(tu_get_budget_memory(&gpu, used) == used && reads == 1);
    ++now;
    assert(tu_get_budget_memory(&gpu, used) == used + 900 * MiB);
    assert(tu_get_budget_memory(&gpu, 8100 * MiB) == gpu.heap.size);
+   assert(reads == 2 && total_reads == 1);
    available = total / 8;
    now += 100000000;
    assert(tu_get_budget_memory(&gpu, used) == used);
    reserve = false;
-   configure(&gpu, "Adreno (TM) 840");
+   radix_init_budget(&gpu, "Adreno (TM) 840");
    assert(tu_get_budget_memory(&gpu, used) == used + 1246 * MiB);
-   configure(&gpu, "Adreno (TM) 830");
-   assert(tu_get_budget_memory(&gpu, used) == used);
+   radix_init_budget(&gpu, "Adreno (TM) 830");
+   assert(!gpu.radix_budget_enabled && total_reads == 1);
+   assert(tu_get_budget_memory(&gpu, used) == used + 1246 * MiB);
+   reserve = true;
    total = 0;
+   radix_init_budget(&gpu, "Adreno (TM) 840");
+   fail_read = true;
+   assert(tu_get_budget_memory(&gpu, used) == used);
+   fail_read = false;
    assert(tu_get_budget_memory(&gpu, used) == used + 1246 * MiB);
+   assert(total_reads == 2);
+   // Simultaneous readers observe a matching interval and value.
+   std::thread workers[8];
+   for (auto &worker : workers) worker = std::thread([&] {
+      for (unsigned i = 0; i < 10000; ++i)
+         assert(tu_get_budget_memory(&gpu, used) == used + 1246 * MiB);
+   });
+   for (auto &worker : workers) worker.join();
 }
 
 struct tu_bo { uint64_t size = 16 * MiB, iova = 42; };

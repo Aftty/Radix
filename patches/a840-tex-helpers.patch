@@ -1,25 +1,23 @@
 diff --git a/src/freedreno/ir3/ir3_compiler.h b/src/freedreno/ir3/ir3_compiler.h
-index 0b840e97..bc82536f 100644
 --- a/src/freedreno/ir3/ir3_compiler.h
 +++ b/src/freedreno/ir3/ir3_compiler.h
-@@ -47,6 +47,12 @@ struct ir3_compiler_options {
+@@ -46,6 +46,12 @@
+    bool storage_16bit;
     /* True if 8-bit descriptors are available. */
     bool storage_8bit;
- 
++
 +   /* Keep helper invocations until after the last texture instruction that
 +    * takes its descriptor index from a register.  See prefetch_sam_helpers_quirk
 +    * for the same problem with prefetches.
 +    */
 +   bool keep_s2en_helpers;
-+
+ 
     /* If base_vertex should be lowered in nir */
     bool lower_base_vertex;
- 
 diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
-index babb73f6..55774448 100644
 --- a/src/freedreno/ir3/ir3_compiler_nir.c
 +++ b/src/freedreno/ir3/ir3_compiler_nir.c
-@@ -6167,6 +6167,15 @@ ir3_compile_shader_nir(struct ir3_compiler *compiler,
+@@ -6113,6 +6113,15 @@
        so->need_full_quad = true;
     }
  
@@ -36,27 +34,25 @@ index babb73f6..55774448 100644
      * sure the binning and non-binning variants have the same size. Pre-allocate
      * for the binning variant, ir3_const_add_imm will ensure we don't add more
 diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
-index 97ed68a6..e695ac65 100644
 --- a/src/freedreno/ir3/ir3_legalize.c
 +++ b/src/freedreno/ir3/ir3_legalize.c
-@@ -1691,6 +1691,12 @@ instr_mark_helpers(struct ir3_compiler *compiler,
-       return;
-    }
- 
-+   if (compiler->options.keep_s2en_helpers && is_tex(instr) &&
-+       (instr->flags & IR3_INSTR_S2EN)) {
-+      instr->flags |= IR3_INSTR_NEEDS_HELPERS;
+@@ -1680,6 +1680,12 @@
+                    struct ir3_instruction *instr)
+ {
+    if (instr->flags & IR3_INSTR_NEEDS_HELPERS) {
 +      return;
 +   }
 +
-    foreach_dst (dst, instr) {
-       if (dst->flags & (IR3_REG_RT | IR3_REG_DUMMY)) {
-          continue;
++   if (compiler->options.keep_s2en_helpers && is_tex(instr) &&
++       (instr->flags & IR3_INSTR_S2EN)) {
++      instr->flags |= IR3_INSTR_NEEDS_HELPERS;
+       return;
+    }
+ 
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index 86d99acc..170d6fe1 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -90,6 +90,10 @@ static void
+@@ -86,6 +86,10 @@
  tu_physical_device_compiler_options_init(struct tu_physical_device *device,
                                           struct tu_instance *instance)
  {
@@ -67,7 +63,7 @@ index 86d99acc..170d6fe1 100644
     /* D3D12 texel buffer and SSBO range emulation. Without resbase the
      * buffer size is read from the descriptor set memory.
      */
-@@ -147,6 +151,8 @@ tu_device_get_cache_uuid(struct tu_physical_device *device, void *uuid)
+@@ -127,6 +131,8 @@
     if (!tu_device_get_build_id(&ctx))
        return -1;
  
@@ -76,7 +72,7 @@ index 86d99acc..170d6fe1 100644
     _mesa_blake3_update(&ctx, &chip_id, sizeof(chip_id));
     _mesa_blake3_update(&ctx, &device->uche_trap_base, sizeof(device->uche_trap_base));
     _mesa_blake3_update(&ctx, &device->compiler_options,
-@@ -3273,6 +3279,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -3130,6 +3136,7 @@
           .bindless_fb_read_slot = -1,
           .storage_16bit = physical_device->info->props.storage_16bit,
           .storage_8bit = physical_device->info->props.storage_8bit,
@@ -85,10 +81,9 @@ index 86d99acc..170d6fe1 100644
           .uche_trap_base = physical_device->uche_trap_base,
           .lower_draw_id = physical_device->info->chip >= A8XX,
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
-index 53d275d7..adf3c4aa 100644
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -148,6 +148,8 @@ struct tu_physical_device
+@@ -148,6 +148,8 @@
      */
     int32_t preferred_uncached_as_cached_index;
     uintptr_t level1_dcache_size;

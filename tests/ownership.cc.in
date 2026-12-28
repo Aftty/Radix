@@ -17,7 +17,6 @@ struct tu_shader { object base; int inserts; };
 struct nir_shader { int frees; };
 struct tu_serialized_nir { void *data; size_t size; };
 struct tu_nir_shaders { object base; tu_serialized_nir nir[count]; };
-struct vk_sampler_state_array { int finished; };
 struct logical { int vk; };
 struct build { logical *device; int cache; };
 
@@ -40,7 +39,6 @@ void vk_pipeline_cache_object_unref(int *, object *o) {
 }
 void ralloc_free(void *) {}
 void ralloc_free(nir_shader *n) { ++n->frees; }
-void vk_sampler_state_array_finish(vk_sampler_state_array *a) { ++a->finished; }
 
 tu_nir_shaders *tu_nir_shaders_init(logical *, const void *, size_t size) {
    assert(size == BLAKE3_KEY_LEN + 1);
@@ -66,8 +64,7 @@ tu_shader *tu_pipeline_cache_insert(int, tu_shader *s) {
    return s;
 }
 
-int compile_failure(logical *device, tu_shader **shaders, nir_shader **nir_out,
-                    vk_sampler_state_array *embedded_samplers) {
+int compile_failure(logical *device, tu_shader **shaders, nir_shader **nir_out) {
    int result = VK_ERROR_OUT_OF_HOST_MEMORY;
    void *mem_ctx = nullptr;
    goto fail;
@@ -122,7 +119,6 @@ int main() {
          tu_shader *shaders[count] = {};
          nir_shader out[count] = {};
          nir_shader *nir_out[count] = {};
-         vk_sampler_state_array samplers[count] = {};
          for (int i = 0; i < count; ++i) {
             bool hit = hits & (1 << i);
             if (!hit && !(built && (used & (1 << i))))
@@ -131,13 +127,12 @@ int main() {
             shaders[i] = &table[i];
             nir_out[i] = &out[i];
          }
-         assert(compile_failure(&dev, shaders, nir_out, samplers) == VK_ERROR_OUT_OF_HOST_MEMORY);
+         assert(compile_failure(&dev, shaders, nir_out) == VK_ERROR_OUT_OF_HOST_MEMORY);
          for (int i = 0; i < count; ++i) {
             bool hit = hits & (1 << i);
             assert(table[i].base.refs == int(hit));
             assert(table[i].base.destroyed == (shaders[i] && !hit));
             assert(out[i].frees == int(shaders[i] != nullptr));
-            assert(samplers[i].finished == 1);
          }
          ++tests;
       }

@@ -13,11 +13,10 @@ def generate(mesa):
         start = source.index("\n" + name + "(") + 1
         return source[start:source.index("\n}", start) + 2]
 
-    start = device.index("device->a840_skip_reserve =")
     code = Path(__file__).with_name("memory.cc.in").read_text()
-    return (code.replace("// RESERVE", device[start:device.index(";", start) + 1])
+    return (code.replace("// RESERVE", function("radix_init_budget"))
             .replace("// BUDGET", function("vk_physical_device_heap_budget", vk))
-            .replace("// AVAILABLE", function("tu_get_available_system_memory"))
+            .replace("// AVAILABLE", function("radix_available_bytes"))
             .replace("// QUERY", function("tu_get_budget_memory"))
             .replace("// CHARGE", function("tu_add_to_heap"))
             .replace("// LAZY", function("tu_allocate_lazy_memory"))

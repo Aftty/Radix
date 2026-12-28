@@ -1,8 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index 7eb001a..f216695 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1862,6 +1862,10 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1773,6 +1773,10 @@
                                 "device name alloc fail");
     }
  
@@ -14,10 +13,9 @@ index 7eb001a..f216695 100644
     case 6:
     case 7:
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
-index 07037b8..ae6dfce 100644
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -134,6 +134,8 @@ struct tu_physical_device
+@@ -134,6 +134,8 @@
     bool has_iova_align;
     /* Whether the kernel can read the GPU timestamp. */
     bool has_gpu_timestamp;
@@ -27,10 +25,9 @@ index 07037b8..ae6dfce 100644
     uint64_t va_size;
  
 diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
-index 91871bd..22f6367 100644
 --- a/src/freedreno/vulkan/tu_lrz.cc
 +++ b/src/freedreno/vulkan/tu_lrz.cc
-@@ -850,8 +850,23 @@ tu_lrz_before_sysmem_br(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+@@ -850,8 +850,23 @@
           uint64_t lrz_fc_iova =
              lrz->image_view->image->iova + lrz->image_view->image->lrz_layout.lrz_fc_offset;
           // FIXME hard-coding A7XX here and below is wrong!
@@ -56,7 +53,7 @@ index 91871bd..22f6367 100644
  
           /* Make sure the value is written to memory. */
           tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_CLEAN);
-@@ -867,13 +882,13 @@ tu_lrz_before_sysmem_br(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+@@ -867,13 +882,13 @@
           tu_cs_emit(cs, if_dwords + 1);
           /*    GRAS_LRZ_DEPTH_CLEAR = lrz_fc->buffer[1].depth_clear_val */
           cs->mem_to_reg(GRAS_LRZ_DEPTH_CLEAR(CHIP),

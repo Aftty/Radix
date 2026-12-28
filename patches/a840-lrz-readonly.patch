@@ -1,8 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index c663a15a..e799e773 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -2084,6 +2084,10 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1979,6 +1979,10 @@
        }
     }
  
@@ -14,10 +13,9 @@ index c663a15a..e799e773 100644
     result = tu_wsi_init(device);
     if (result != VK_SUCCESS) {
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
-index bb061e54..d3226295 100644
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -146,6 +146,8 @@ struct tu_physical_device
+@@ -146,6 +146,8 @@
     bool has_sparse_prr;
     /* Whether lazy allocations are supported. */
     bool has_lazy_bos;
@@ -27,10 +25,9 @@ index bb061e54..d3226295 100644
     bool has_iova_align;
     /* Whether the kernel can read the GPU timestamp. */
 diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
-index f41265d1..912f77e4 100644
 --- a/src/freedreno/vulkan/tu_lrz.cc
 +++ b/src/freedreno/vulkan/tu_lrz.cc
-@@ -1408,7 +1408,12 @@ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
+@@ -1402,7 +1402,12 @@
     }
  
     if (disable_lrz_due_to_fs) {
@@ -44,7 +41,7 @@ index f41265d1..912f77e4 100644
           perf_debug(cmd->device, "Skipping LRZ due to FS");
           temporary_disable_lrz = true;
        } else {
-@@ -1508,7 +1513,9 @@ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
+@@ -1502,7 +1507,9 @@
        /* Stencil test happens after LRZ is written, so if stencil could kill
         * the fragment - we cannot write LRZ.
         */

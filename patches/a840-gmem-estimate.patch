@@ -1,8 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
-index b62e6d38..0e410b3e 100644
 --- a/src/freedreno/vulkan/tu_autotune.cc
 +++ b/src/freedreno/vulkan/tu_autotune.cc
-@@ -1038,6 +1038,51 @@ struct tu_autotune::rp_history {
+@@ -1038,6 +1038,51 @@
     {
     }
  
@@ -54,7 +53,7 @@ index b62e6d38..0e410b3e 100644
     /** Bandwidth Estimation Algorithm **/
     struct bandwidth_algo {
      private:
-@@ -1053,8 +1098,16 @@ struct tu_autotune::rp_history {
+@@ -1053,8 +1098,16 @@
                                     const struct tu_cmd_state *cmd_state,
                                     const struct tu_render_pass *pass,
                                     const struct tu_framebuffer *framebuffer,
@@ -72,7 +71,7 @@ index b62e6d38..0e410b3e 100644
           uint32_t pass_pixel_count = 0;
           if (cmd_state->per_layer_render_area) {
              for (unsigned i = 0; i < cmd_state->pass->num_views; i++) {
-@@ -1067,8 +1120,8 @@ struct tu_autotune::rp_history {
+@@ -1067,8 +1120,8 @@
                 extent.width * extent.height * MAX2(cmd_state->pass->num_views, cmd_state->framebuffer->layers);
           }
  
@@ -83,7 +82,7 @@ index b62e6d38..0e410b3e 100644
  
           uint64_t total_draw_call_bandwidth = 0;
           uint64_t mean_samples = mean_samples_passed.get();
-@@ -1103,7 +1156,7 @@ struct tu_autotune::rp_history {
+@@ -1103,7 +1156,7 @@
              history.hash, rp_state->drawcall_count, render_mode_str(mode), mean_samples,
              static_cast<float>(rp_state->drawcall_bandwidth_per_sample_sum) / rp_state->drawcall_count,
              total_draw_call_bandwidth,
@@ -92,7 +91,7 @@ index b62e6d38..0e410b3e 100644
              sysmem_bandwidth, gmem_bandwidth);
  
           return mode;
-@@ -1702,6 +1755,16 @@ tu_autotune::tu_autotune(struct tu_device *device, VkResult &result)
+@@ -1702,6 +1755,16 @@
  {
     tu_bo_suballocator_init(&suballoc, device, 128 * 1024, TU_BO_ALLOC_INTERNAL_RESOURCE, "autotune_suballoc");
  
@@ -109,7 +108,7 @@ index b62e6d38..0e410b3e 100644
     if (supports_preempt_latency_tracking()) {
        const char *fail_reason = nullptr;
  
-@@ -1975,7 +2038,7 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+@@ -1975,7 +2038,7 @@
        return history.profiled.get_optimal_mode(history);
  
     if (config.is_enabled(algorithm::BANDWIDTH))
@@ -119,16 +118,15 @@ index b62e6d38..0e410b3e 100644
     return default_mode;
  }
 diff --git a/src/freedreno/vulkan/tu_autotune.h b/src/freedreno/vulkan/tu_autotune.h
-index 15a19013..60f40ee3 100644
 --- a/src/freedreno/vulkan/tu_autotune.h
 +++ b/src/freedreno/vulkan/tu_autotune.h
-@@ -38,6 +38,9 @@ struct tu_autotune {
+@@ -37,6 +37,9 @@
+    union PACKED packed_config_t;
  
     uint32_t supported_mod_flags;
- 
++
 +   /* A840 only, for testing: which corrections the bandwidth estimate uses. */
 +   uint32_t a840_estimate;
-+
+ 
     /* Allows for thread-safe access to the configurations. */
     struct atomic_config_t {
-     private:

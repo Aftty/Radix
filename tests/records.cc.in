@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Exercise driver code with Mesa blob.c and a small stand-in for shader IR.
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include "util/blob.h"
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+struct vk_pipeline_cache_object { int refs; };
+struct tu_serialized_nir { void *data; size_t size; };
+struct tu_nir_shaders { vk_pipeline_cache_object base; tu_serialized_nir nir[6]; };
+struct tu_device { int vk, compiler; };
+struct vk_pipeline_cache { struct { int *device; } base; };
+struct nir_shader { unsigned char payload[7]; };
+int outstanding = 0;
+tu_nir_shaders *tu_nir_shaders_init(tu_device *, const void *, size_t) {
+   ++outstanding;
+   return new tu_nir_shaders{{1}, {}};
+}
+void vk_pipeline_cache_object_ref(vk_pipeline_cache_object *p) {
+   assert(p->refs > 0);
+   ++p->refs;
+}
+void vk_pipeline_cache_object_unref(int *, vk_pipeline_cache_object *p) {
+   assert(p->refs > 0);
+   if (--p->refs) return;
+   auto *entry = container_of(p, tu_nir_shaders, base);
+   for (auto &s : entry->nir) free(s.data);
+   --outstanding;
+   delete entry;
+}
+void nir_serialize(blob *b, nir_shader *ir, bool strip) {
+   assert(strip);
+   blob_write_bytes(b, ir->payload, sizeof(ir->payload));
+}
+int ir3_get_compiler_options(int) { return 0; }
+nir_shader *nir_deserialize(void *, int, blob_reader *r) {
+   auto *ir = new nir_shader{};
+   blob_copy_bytes(r, ir->payload, sizeof(ir->payload));
+   return ir;
+}
+void ralloc_free(nir_shader *ir) { delete ir; }
+// RECORDS
+struct tu_graphics_lib_pipeline {
+   struct { int key; tu_nir_shaders *owner; tu_serialized_nir nir; } shaders[5];
+};
+struct build { tu_device *device; };
+bool pipeline_contains_all_shader_state(tu_graphics_lib_pipeline *) { return false; }
+tu_graphics_lib_pipeline *tu_pipeline_to_graphics_lib(tu_graphics_lib_pipeline *p) { return p; }
+void share(build *builder, tu_graphics_lib_pipeline *pipeline, tu_nir_shaders **owners,
+           tu_nir_shaders *nir_shaders) {
+   int keys[6] = {};
+   // SHARE
+}
+void drop(tu_device *dev, tu_graphics_lib_pipeline *library) {
+   // RELEASE
+}
+int main() {
+   tu_device dev = {};
+   vk_pipeline_cache cache = {{&dev.vk}};
+   auto *entry = tu_nir_shaders_init(&dev, nullptr, 0);
+   nir_shader a = {{7,7,4,1,0,2,0}}, b = {{6,5,4,3,2,1,0}};
+   assert(tu_serialize_nir(&a, &entry->nir[0]));
+   assert(tu_serialize_nir(&b, &entry->nir[4]));
+   blob data;
+   blob_init(&data);
+   assert(tu_nir_shaders_serialize(&entry->base, &data));
+   vk_pipeline_cache_object_unref(&dev.vk, &entry->base);
+   auto decode = [&](size_t size) {
+      blob_reader r;
+      blob_reader_init(&r, data.data, size);
+      return tu_nir_shaders_deserialize(&cache, nullptr, 0, &r);
+   };
+   for (size_t i = 0; i < data.size; ++i) {
+      assert(!decode(i));
+      assert(!outstanding);
+   }
+   data.data[0] ^= 1;
+   assert(!decode(data.size));
+   data.data[0] ^= 1;
+   auto *restored = decode(data.size);
+   assert(restored && outstanding == 1);
+   blob_finish(&data);
+   auto *owner = container_of(restored, tu_nir_shaders, base);
+   build builder{&dev};
+   tu_graphics_lib_pipeline child{}, parent{};
+   tu_nir_shaders *owners[6] = {owner, nullptr, nullptr, nullptr, owner, nullptr};
+   share(&builder, &child, owners, owner);
+   assert(restored->refs == 2);
+   share(&builder, &parent, owners, nullptr);
+   assert(restored->refs == 4);
+   drop(&dev, &child);
+   assert(restored->refs == 2 && !parent.shaders[2].owner);
+   for (unsigned i : {0u,4u}) {
+      auto view = parent.shaders[i].nir;
+      auto *ir = tu_deserialize_nir(nullptr, &dev, &view);
+      assert(ir && !memcmp(ir, i ? &b : &a, sizeof(a)));
+      delete ir;
+      --view.size;
+      assert(!tu_deserialize_nir(nullptr, &dev, &view));
+   }
+   drop(&dev, &parent);
+   assert(!outstanding);
+   puts("Radix retained NIR round-trip, truncation and nested library checks passed");
+}

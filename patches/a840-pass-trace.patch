@@ -21,7 +21,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
  
     if (CHIP >= A7XX && (flushes & TU_CMD_FLAG_BLIT_CACHE_CLEAN) &&
         /* On newer HW SUBPASS_FENCE implicitly waits for resolve events to
-@@ -4408,6 +4421,46 @@
+@@ -4429,6 +4442,46 @@
     tu_trace_end_render_pass<CHIP>(cmd, false, NULL);
  }
  
@@ -68,7 +68,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
  template <chip CHIP>
  void
  tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
-@@ -4421,12 +4474,16 @@
+@@ -4442,12 +4495,16 @@
     tu_occlusion_query_render_begin<CHIP>(cmd_buffer);
  
     tu_autotune::rp_ctx_t rp_ctx = NULL;
@@ -104,7 +104,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1919,6 +1919,10 @@
+@@ -1896,6 +1896,10 @@
        device->memory.type_count++;
     }
  
@@ -118,7 +118,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -212,6 +212,10 @@
+@@ -231,6 +231,10 @@
     const struct vk_sync_type *sync_types[3];
  
     uint32_t device_count;

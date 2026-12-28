@@ -1,12 +1,10 @@
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index 3211885..b6d17a9 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -1506,6 +1506,26 @@ fdm_offset_tiles_exceed_lrz_padding(const struct tu_cmd_buffer *cmd)
-    return false;
+@@ -1498,6 +1498,26 @@
  }
  
-+static bool
+ static bool
 +tu_pass_is_depth_stencil_only(const struct tu_render_pass *pass)
 +{
 +   bool has_depth_stencil = false;
@@ -26,13 +24,16 @@ index 3211885..b6d17a9 100644
 +   return has_depth_stencil;
 +}
 +
- static bool
++static bool
  use_sysmem_rendering(struct tu_cmd_buffer *cmd,
                       tu_autotune::rp_ctx_t *rp_ctx,
-@@ -1587,6 +1607,19 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
+                      tu_autotune::rp_key_opt rp_key)
+@@ -1566,6 +1586,19 @@
+    if (TU_DEBUG(GMEM)) {
+       cmd->state.rp.force_render_mode_reason = "TU_DEBUG(GMEM)";
        return false;
-    }
- 
++   }
++
 +   /* Wrong depth contents for single frames were reported on A8XX for
 +    * depth-only passes in GMEM.  The cause is not known, so when the mode is
 +    * the driver's to pick, keep those passes in sysmem.  Passes which the
@@ -44,16 +45,13 @@ index 3211885..b6d17a9 100644
 +       tu_pass_is_depth_stencil_only(cmd->state.pass)) {
 +      cmd->state.rp.force_render_mode_reason = "A840 depth-only pass";
 +      return true;
-+   }
-+
+    }
+ 
     /* This is a case where it's better to avoid GMEM, too many tiles but no HW binning possible. */
-    if (!vsc->binning_possible && vsc->binning_useful) {
-       cmd->state.rp.force_render_mode_reason =
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index 7eb001a..6866b43 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1894,6 +1894,10 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1809,6 +1809,10 @@
  
     tu_physical_device_compiler_options_init(device, instance);
  
@@ -65,10 +63,9 @@ index 7eb001a..6866b43 100644
        result = vk_startup_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
                                   "cannot generate UUID");
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
-index 07037b8..985f0eb 100644
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -120,6 +120,8 @@ struct tu_physical_device
+@@ -120,6 +120,8 @@
     uint32_t usable_sets;
     /* Index of the reserved descriptor set, may be -1 if unset */
     int32_t reserved_set_idx;

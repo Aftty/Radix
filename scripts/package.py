@@ -10,6 +10,11 @@ import subprocess
 import sys
 import zipfile
 
+if __package__:
+    from .prepare import verify_patches
+else:
+    from prepare import verify_patches
+
 ROOT = Path(__file__).resolve().parents[1]
 LIB = "libvulkan_freedreno.so"
 
@@ -36,27 +41,29 @@ def verify_elf(data):
 
 
 def verify(work, library):
-    series = json.loads((ROOT / "patches/series.json").read_text())
-    names = [e["file"] for e in series]
-    applied = [s[3:] for s in (work / "patch.log").read_text().splitlines() if s.startswith("== ")]
-    check(applied == names and len(names) == len(set(names)) == 51, "Unexpected patch series")
-    check(all(e["targets"] == ["android"] for e in series), "Unexpected platform")
-    for name in names[-17:]:
-        subprocess.run(["git", "apply", "-R", "--check", "--whitespace=nowarn",
-                        ROOT / "patches" / name], cwd=work / "mesa", check=True)
+    names = verify_patches(work)
+    version = (ROOT / 'VERSION').read_text().strip()
     data = library.read_bytes()
     verify_elf(data)
     pins = json.loads((ROOT / "upstream.json").read_text())
     check(("git-" + pins["mesa"][:10]).encode() in data, "Wrong Mesa revision")
     check(b"Adreno (TM) 840" in data and b"TU_A840_SYSMEM_FAST" in data, "A840 support missing")
-    check(b"droiddeck-display-buffers" not in data, "Unexpected compositor support")
+    check((' / Radix ' + version).encode() in data, "Driver version mismatch")
+    table = subprocess.check_output(["readelf", "-W", "--dyn-syms", library], text=True)
+    check(re.search(r"OBJECT\s+GLOBAL\s+DEFAULT\s+[0-9]+\s+HMI$", table, re.M),
+          "Missing Android HAL module entry point")
     dynamic = subprocess.check_output(["readelf", "-dW", library], text=True)
     check("[libc.so]" in dynamic and "[libc.so.6]" not in dynamic, "Expected Android bionic")
+    needed = set(re.findall(r'NEEDED.*?\[(.*?)\]', dynamic))
+    check(needed <= {"libhardware.so", "liblog.so", "libnativewindow.so", "libsync.so",
+                     "libm.so", "libz.so", "libdl.so", "libc.so", "libandroid.so"},
+          f"Unexpected dependencies {needed}")
+    check("RUNPATH" not in dynamic and "RPATH" not in dynamic, "Host path in shared library")
     versions = subprocess.check_output(["readelf", "-VW", library], text=True)
     symbols = set(re.findall(r"Name: (\S+)", versions.split(".gnu.version_r", 1)[-1]))
     check("LIBC_R" in symbols and symbols <= {"LIBC", "LIBC_N", "LIBC_O", "LIBC_P", "LIBC_Q", "LIBC_R"},
           f"Review minApi for {symbols}")
-    print(f"51 patches, 16 KiB load alignment, {LIB} sha256={hashlib.sha256(data).hexdigest()}")
+    print(f"{len(names)} Radix patches, 16 KiB load alignment, {LIB} sha256={hashlib.sha256(data).hexdigest()}")
     return data
 
 
@@ -86,12 +93,17 @@ def main(work, out, dest):
     version = (ROOT / "VERSION").read_text().strip()
     name = "Radix v" + version
     metadata = dict(schemaVersion=1, name=name, author="Aftty", vendor="Mesa",
-                    description="Mesa Turnip for Android ARM64 (KGSL) with Adreno 840 tuning",
-                    packageVersion="1", driverVersion=version, minApi=30, libraryName=LIB)
+                    description="Radix test build for Adreno 840, directly based on Mesa Turnip (Android ARM64 / KGSL)",
+                    packageVersion="2", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
     files = {
         LIB: verify(work, out / LIB),
         "meta.json": (json.dumps(metadata, indent=2) + "\n").encode(),
         "NOTICE": (ROOT / "NOTICE").read_bytes(),
+        "BUILD.txt": (json.dumps({"upstream": json.loads((ROOT / "upstream.json").read_text()),
+                                  "version": version,
+                                  "patches": {n: hashlib.sha256((ROOT / "patches" / n).read_bytes()).hexdigest()
+                                              for n in json.loads((work / "applied.json").read_text())}},
+                                 indent=2) + "\n").encode(),
         "LICENSE-GPL-3.0.txt": (ROOT / "LICENSE").read_bytes(),
         "LICENSE-mesa-license.rst": (work / "mesa/docs/license.rst").read_bytes(),
         "NOTICE-mesa.txt": notices(work),

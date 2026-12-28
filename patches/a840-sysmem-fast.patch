@@ -1,7 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -5694,6 +5694,17 @@
+@@ -5695,6 +5695,17 @@
     }
  
     uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(resolve_group, format);
@@ -42,7 +42,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
  
     struct tu_cs *cs = &cmd_buffer->draw_cs;
     struct tu_cache_state *cache = &cmd_buffer->state.renderpass_cache;
-@@ -3220,9 +3227,11 @@
+@@ -3218,9 +3225,11 @@
  {
     struct tu_cs *cs = &cmd->draw_cs;
  
@@ -57,7 +57,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
     tu_cs_emit_draw_state(cs, TU_DRAW_STATE_INPUT_ATTACHMENTS_SYSMEM,
                           tu_emit_input_attachments<CHIP>(cmd, subpass, false));
  }
-@@ -6063,14 +6072,21 @@
+@@ -5959,14 +5968,21 @@
     if (!(cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE)) {
        struct tu_cs *cs = &cmd->draw_cs;
  
@@ -82,7 +82,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
        tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, pipeline->program.fs_state);
        tu_cs_emit_draw_state(cs, TU_DRAW_STATE_VPC, pipeline->program.vpc_state);
        tu_cs_emit_draw_state(cs, TU_DRAW_STATE_PRIM_MODE_GMEM, pipeline->prim_order.state_gmem);
-@@ -9270,15 +9286,22 @@
+@@ -9155,15 +9171,22 @@
     if (dirty & TU_CMD_DIRTY_DRAW_STATE) {
        tu_pipeline_update_rp_state(&cmd->state);
  
@@ -111,7 +111,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1868,6 +1868,14 @@
+@@ -1845,6 +1845,14 @@
        device->level1_dcache_size > 0 && !DETECT_ARCH_ARM;
     device->preferred_uncached_as_cached_index = -1;
  
@@ -129,7 +129,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -97,6 +97,9 @@
+@@ -109,6 +109,9 @@
  
     char fd_path[20];
     int local_fd;

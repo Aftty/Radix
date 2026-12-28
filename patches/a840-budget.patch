@@ -1,35 +1,108 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1891,6 +1891,10 @@
-       device->memory.type_count++;
-    }
-
-+   device->a840_skip_reserve =
-+      strcmp(fd_name, "Adreno (TM) 840") == 0 &&
-+      !debug_get_bool_option("TU_A840_BUDGET_RESERVE", true);
+@@ -27,6 +27,7 @@
+ #include "util/driconf.h"
+ #include "util/hex.h"
+ #include "util/os_misc.h"
++#include "util/os_time.h"
+ #include "util/u_atomic.h"
+ #include "util/u_debug.h"
+ #include "util/u_process.h"
+@@ -1713,6 +1714,21 @@
+    .minImageTransferGranularity = { 1, 1, 1 },
+ };
+ 
++static void
++radix_init_budget(struct tu_physical_device *device, const char *fd_name)
++{
++   device->radix_budget_enabled = strcmp(fd_name, "Adreno (TM) 840") == 0;
++   device->radix_budget_sample = 0;
++   device->radix_guard_bytes = 0;
++   if (!device->radix_budget_enabled ||
++       !debug_get_bool_option("TU_A840_BUDGET_RESERVE", true))
++      return;
 +
-    /* kgsl leaves local_major/minor zeroed, which is fine as it only ever
-     * exposes a single device.
-     */
-@@ -2267,7 +2271,8 @@
-     * killed for it.
-     */
-    uint64_t total;
--   if (os_get_total_physical_memory(&total)) {
-+   if (!physical_device->a840_skip_reserve &&
-+       os_get_total_physical_memory(&total)) {
-       const uint64_t reserve = total / 8;
-       available = available > reserve ? available - reserve : 0;
++   uint64_t physical_bytes = 0;
++   if (os_get_total_physical_memory(&physical_bytes))
++      device->radix_guard_bytes = physical_bytes / 8;
++}
++
+ VkResult
+ tu_physical_device_init(struct tu_physical_device *device,
+                         struct tu_instance *instance)
+@@ -1726,6 +1742,8 @@
+                                ", gpu_id = %u) is unsupported",
+                                device->dev_id.chip_id, device->dev_id.gpu_id);
     }
++
++   radix_init_budget(device, fd_name);
+ 
+    const struct fd_dev_info info = fd_dev_info(&device->dev_id);
+    assert(info.chip);
+@@ -2177,20 +2195,38 @@
+    return available_ram;
+ }
+ 
++/* An Android memory sample belongs to a 100 ms interval. A single load
++ * always returns a consistent interval and value, even with parallel queries.
++ * Only the available amount is cached. Re-read the caller's current usage on
++ * every query. The guard is advisory and never allocates or reserves pages.
++ */
++static uint64_t
++radix_available_bytes(struct tu_physical_device *p)
++{
++   const uint64_t interval = (uint64_t)os_time_get_nano() / 100000000u + 1;
++   const uint64_t sample = p_atomic_read(&p->radix_budget_sample);
++   if ((sample >> 32) == interval)
++      return (sample & UINT32_MAX) << 10;
++
++   uint64_t bytes;
++   if (!os_get_available_system_memory(&bytes))
++      return 0; /* Report current usage only, retry on the next query. */
++   const uint64_t kib = bytes >> 10;
++   if (kib <= UINT32_MAX && interval <= UINT32_MAX)
++      p_atomic_set(&p->radix_budget_sample, (interval << 32) | kib);
++   return kib << 10;
++}
++
+ static inline VkDeviceSize
+-tu_get_budget_memory(struct tu_physical_device *physical_device, uint64_t heap_used)
+-{
+-   uint64_t heap_size = physical_device->heap.size;
+-
+-   /*
+-    * Let's not incite the app to starve the system: report at most 90% of
+-    * available system memory.
+-    */
+-   const float percent = 0.9f;
+-
+-   return vk_physical_device_heap_budget_from_system(&physical_device->vk,
+-                                                     percent, heap_size,
+-                                                     heap_used);
++tu_get_budget_memory(struct tu_physical_device *p, uint64_t heap_used)
++{
++   if (!p->radix_budget_enabled)
++      return vk_physical_device_heap_budget_from_system(&p->vk, 0.9f,
++                                                       p->heap.size, heap_used);
++
++   const uint64_t free_bytes = radix_available_bytes(p);
++   const uint64_t room = free_bytes - MIN2(free_bytes, p->radix_guard_bytes);
++   return vk_physical_device_heap_budget(room, 0.9f, p->heap.size, heap_used);
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -192,6 +192,7 @@
+@@ -188,6 +188,10 @@
+    struct tu_memory_heap heap;
+    /* Heap usage, shared with other instances using the same device */
     struct vk_memory_budget *memory_budget;
-    uint64_t mem_available;
-    uint64_t mem_available_at;
-+   bool a840_skip_reserve;
-
++   /* Radix stores both the sample time and the KiB count in one atomic. */
++   uint64_t radix_budget_sample;
++   uint64_t radix_guard_bytes;
++   bool radix_budget_enabled;
+ 
     struct vk_sync_type syncobj_type;
     struct vk_sync_timeline_type timeline_type;

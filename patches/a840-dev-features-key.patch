@@ -1,8 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index cbd044e6..86d99acc 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -151,6 +151,15 @@ tu_device_get_cache_uuid(struct tu_physical_device *device, void *uuid)
+@@ -131,6 +131,15 @@
     _mesa_blake3_update(&ctx, &device->uche_trap_base, sizeof(device->uche_trap_base));
     _mesa_blake3_update(&ctx, &device->compiler_options,
                         sizeof(device->compiler_options));

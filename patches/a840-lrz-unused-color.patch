@@ -1,8 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index e799e773..ecfafb3c 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -2106,6 +2106,10 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -2001,6 +2001,10 @@
  
     device->vk.pipeline_cache_import_ops = cache_import_ops;
  
@@ -14,10 +13,9 @@ index e799e773..ecfafb3c 100644
     device->is_perf_cntr_selectable &= (device->info->chip <= 7);
  
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
-index d3226295..14ef3ce6 100644
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -195,6 +195,8 @@ struct tu_physical_device
+@@ -193,6 +193,8 @@
        uint32_t type_count;
        VkMemoryPropertyFlags types[VK_MAX_MEMORY_TYPES];
     } memory;
@@ -27,10 +25,9 @@ index d3226295..14ef3ce6 100644
     struct tu_queue_family queue_families[TU_MAX_QUEUE_FAMILIES];
     unsigned num_queue_families;
 diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
-index 11dfa1e0..67ed6513 100644
 --- a/src/freedreno/vulkan/tu_pipeline.cc
 +++ b/src/freedreno/vulkan/tu_pipeline.cc
-@@ -3420,7 +3420,8 @@ tu_emit_disable_fs(struct tu_disable_fs *disable_fs,
+@@ -3380,7 +3380,8 @@
  
  /* Return true if the blend state reads the color attachments. */
  static tu_lrz_blend_status
@@ -40,7 +37,7 @@ index 11dfa1e0..67ed6513 100644
                     const struct vk_render_pass_state *rp)
  {
     if (cb->logic_op_enable && tu_logic_op_reads_dst(static_cast<VkLogicOp>(cb->logic_op)))
-@@ -3445,7 +3446,17 @@ tu6_calc_blend_lrz(const struct vk_color_blend_state *cb,
+@@ -3405,7 +3406,17 @@
     if (written_color_attachments == 0)
        return TU_LRZ_BLEND_ALL_COLOR_WRITES_SKIPPED;
  
@@ -59,7 +56,7 @@ index 11dfa1e0..67ed6513 100644
        return TU_LRZ_BLEND_READS_DEST_OR_PARTIAL_WRITE;
  
     for (unsigned i = 0; i < cb->attachment_count; i++) {
-@@ -3476,11 +3487,12 @@ static const enum mesa_vk_dynamic_graphics_state tu_blend_lrz_state[] = {
+@@ -3436,11 +3447,12 @@
  };
  
  static void
@@ -74,7 +71,7 @@ index 11dfa1e0..67ed6513 100644
     lrz->valid = true;
  }
  
-@@ -4259,7 +4271,7 @@ tu_pipeline_builder_emit_state(struct tu_pipeline_builder *builder,
+@@ -4214,7 +4226,7 @@
                     builder->graphics_state.ms->alpha_to_one_enable,
                     builder->graphics_state.ms->sample_mask);
     if (EMIT_STATE(blend_lrz, attachments_valid))
@@ -83,7 +80,7 @@ index 11dfa1e0..67ed6513 100644
                          builder->graphics_state.rp);
     if (EMIT_STATE(bandwidth, attachments_valid))
        tu_calc_bandwidth(&pipeline->bandwidth, cb,
-@@ -4520,7 +4532,7 @@ tu_emit_draw_state(struct tu_cmd_buffer *cmd)
+@@ -4475,7 +4487,7 @@
     if (!cmd->state.pipeline_blend_lrz &&
         (EMIT_STATE(blend_lrz) || (cmd->state.dirty & TU_CMD_DIRTY_SUBPASS))) {
        tu_lrz_blend_status blend_status = tu6_calc_blend_lrz(

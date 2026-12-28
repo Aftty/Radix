@@ -51,7 +51,7 @@ diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autot
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1826,6 +1826,10 @@
+@@ -1803,6 +1803,10 @@
        if (!is_kgsl(instance))
           device->dev_info.quirks.QCTDD11454083_indexed_draw_degenerate_prims = false;
  
@@ -65,7 +65,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -118,6 +118,8 @@
+@@ -130,6 +130,8 @@
     struct fd6_gmem_config config_gmem, config_sysmem;
  
     uint64_t uche_trap_base;

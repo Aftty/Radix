@@ -1,5 +1,7 @@
 {
-  "dd_version": "1.9.0",
-  "recipe": "d513f315b0e6dae660e576158d2198fb5a3ce05b",
-  "mesa": "378259423449d7b45f335ae4c6b4b7d10ba61549"
+  "mesa": "378259423449d7b45f335ae4c6b4b7d10ba61549",
+  "version": "27.0.0-devel",
+  "ndk": "26.3.11579264",
+  "api": 30,
+  "tree_sha256": "2344430dee51109a46d5d80edd0e52f9c37202cd5251fd0a2d77e561b40021d0"
 }

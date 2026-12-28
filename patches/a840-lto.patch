@@ -1,7 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1729,6 +1729,7 @@
+@@ -1747,6 +1747,7 @@
  
     const struct fd_dev_info info = fd_dev_info(&device->dev_id);
     assert(info.chip);
@@ -57,7 +57,9 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
                  const struct tu_pipeline_layout *layout,
                  const struct tu_shader_key *keys,
                  VkGraphicsPipelineLibraryFlagsEXT state)
-@@ -1587,5 +1593,6 @@
+@@ -1585,7 +1591,8 @@
+ 
+    for (int i = 0; i < MESA_SHADER_STAGES; ++i) {
        if (stages[i] || nir[i]) {
 -         tu_hash_stage(&ctx, pipeline_flags, stages[i], nir[i], &keys[i]);
 +         tu_hash_stage(&ctx, pipeline_flags, stages[i], live_nir[i], &keys[i],
@@ -65,7 +67,133 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
        }
     }
     _mesa_blake3_update(&ctx, &state, sizeof(state));
-@@ -1821,7 +1828,11 @@
+@@ -1656,7 +1663,7 @@
+       container_of(object, struct tu_nir_shaders, base);
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(shaders->nir); i++)
+-      ralloc_free(shaders->nir[i]);
++      free(shaders->nir[i].data);
+ 
+    vk_pipeline_cache_object_finish(&shaders->base);
+    vk_free(&device->alloc, shaders);
+@@ -1687,46 +1694,92 @@
+ }
+ 
+ static bool
++tu_serialize_nir(nir_shader *ir, struct tu_serialized_nir *bytes)
++{
++   struct blob b;
++   blob_init(&b);
++   nir_serialize(&b, ir, true);
++   if (b.out_of_memory || !b.size || b.size > UINT32_MAX) {
++      blob_finish(&b);
++      return false;
++   }
++   /* A failed shrink leaves the original allocation valid. */
++   void *compact = realloc(b.data, b.size);
++   bytes->data = compact ? compact : b.data;
++   bytes->size = b.size;
++   return true;
++}
++
++static nir_shader *
++tu_deserialize_nir(void *ctx, struct tu_device *dev,
++                   const struct tu_serialized_nir *bytes)
++{
++   struct blob_reader r;
++   blob_reader_init(&r, bytes->data, bytes->size);
++   nir_shader *ir = nir_deserialize(ctx, ir3_get_compiler_options(dev->compiler), &r);
++   if (r.overrun || r.current != r.end) {
++      ralloc_free(ir);
++      return NULL;
++   }
++   return ir;
++}
++
++/* The cache UUID changes with the driver. Also mark this record format so
++ * an older retained-stage payload cannot be mistaken for length fields. */
++static constexpr uint32_t radix_ir_version = 0x31524952;
++
++static bool
+ tu_nir_shaders_serialize(struct vk_pipeline_cache_object *object,
+                          struct blob *blob)
+ {
+-   struct tu_nir_shaders *shaders =
++   const struct tu_nir_shaders *entry =
+       container_of(object, struct tu_nir_shaders, base);
+ 
+-   for (unsigned i = 0; i < ARRAY_SIZE(shaders->nir); i++) {
+-      if (shaders->nir[i]) {
+-         blob_write_uint8(blob, 1);
+-         nir_serialize(blob, shaders->nir[i], true);
+-      } else {
+-         blob_write_uint8(blob, 0);
+-      }
+-   }
+-
++   if (!blob_write_uint32(blob, radix_ir_version))
++      return false;
++   for (const auto &stage : entry->nir) {
++      if (stage.size > UINT32_MAX ||
++          !blob_write_uint32(blob, (uint32_t)stage.size) ||
++          (stage.size && !blob_write_bytes(blob, stage.data, stage.size)))
++         return false;
++   }
+    return true;
+ }
+ 
+ static struct vk_pipeline_cache_object *
+ tu_nir_shaders_deserialize(struct vk_pipeline_cache *cache,
+-                           const void *key_data,
+-                           size_t key_size,
++                           const void *key_data, size_t key_size,
+                            struct blob_reader *blob)
+ {
++   if (blob_read_uint32(blob) != radix_ir_version || blob->overrun)
++      return NULL;
++
+    struct tu_device *dev =
+       container_of(cache->base.device, struct tu_device, vk);
+-   struct tu_nir_shaders *shaders =
+-      tu_nir_shaders_init(dev, key_data, key_size);
+-
+-   if (!shaders)
++   struct tu_nir_shaders *entry = tu_nir_shaders_init(dev, key_data, key_size);
++   if (!entry)
+       return NULL;
+ 
+-   for (unsigned i = 0; i < ARRAY_SIZE(shaders->nir); i++) {
+-      if (blob_read_uint8(blob)) {
+-         shaders->nir[i] =
+-            nir_deserialize(NULL, ir3_get_compiler_options(dev->compiler), blob);
+-      }
+-   }
+-
+-   return &shaders->base;
++   for (auto &stage : entry->nir) {
++      uint32_t n = blob_read_uint32(blob);
++      if (blob->overrun)
++         goto invalid;
++      if (!n)
++         continue;
++      const void *src = blob_read_bytes(blob, n);
++      if (!src || blob->overrun)
++         goto invalid;
++      stage.data = malloc(n);
++      if (!stage.data)
++         goto invalid;
++      memcpy(stage.data, src, n);
++      stage.size = n;
++   }
++   return &entry->base;
++
++invalid:
++   vk_pipeline_cache_object_unref(&dev->vk, &entry->base);
++   return NULL;
+ }
+ 
+ static struct tu_nir_shaders *
+@@ -1790,9 +1843,14 @@
     }
  
     /* Forward declare everything due to the goto usage */
@@ -77,15 +205,19 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +   nir_shader *live_nir[ARRAY_SIZE(stage_infos)] = {};
     struct tu_shader *shaders[ARRAY_SIZE(stage_infos)] = { NULL };
     nir_shader *post_link_nir[ARRAY_SIZE(nir)] = { NULL };
-    struct tu_serialized_nir retained_nir[ARRAY_SIZE(nir)] = {};
-@@ -1929,10 +1940,13 @@
++   struct tu_nir_shaders *owners[ARRAY_SIZE(nir)] = {};
+    char *nir_initial_disasm[ARRAY_SIZE(stage_infos)] = { NULL };
+    bool cache_hit = false;
+ 
+@@ -1893,10 +1951,15 @@
+          struct tu_graphics_lib_pipeline *library = builder->libraries[i];
+ 
           for (unsigned j = 0; j < ARRAY_SIZE(library->shaders); j++) {
-             if (library->shaders[j].nir.data) {
+-            if (library->shaders[j].nir) {
++            if (library->shaders[j].nir.data) {
                 assert(!nir[j]);
--               nir[j] = tu_deserialize_nir(builder->mem_ctx, builder->device,
--                                           &library->shaders[j].nir);
--               if (!nir[j])
--                  return VK_ERROR_OUT_OF_HOST_MEMORY;
+-               nir[j] = nir_shader_clone(builder->mem_ctx,
+-                     library->shaders[j].nir);
 +               nir[j] = &library->shaders[j].nir;
 +               if (!builder->device->physical_device->a840_defer_lto_nir) {
 +                  live_nir[j] = tu_deserialize_nir(builder->mem_ctx,
@@ -96,7 +228,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
                 keys[j] = library->shaders[j].key;
                 must_compile = true;
              }
-@@ -2008,7 +2022,7 @@
+@@ -1972,7 +2035,7 @@
  
     unsigned char pipeline_blake3[BLAKE3_KEY_LEN];
     tu_hash_shaders(pipeline_blake3, builder->create_flags, stage_infos, nir,
@@ -105,7 +237,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  
     unsigned char nir_blake3[BLAKE3_KEY_LEN + 1];
     memcpy(nir_blake3, pipeline_blake3, sizeof(pipeline_blake3));
-@@ -2055,7 +2069,8 @@
+@@ -2019,7 +2082,8 @@
           cache_hit &= !!nir_shaders;
        }
  
@@ -115,7 +247,7 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
           pipeline_feedback.flags |=
              VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
        }
-@@ -2064,13 +2079,40 @@
+@@ -2028,13 +2092,40 @@
     if (!cache_hit) {
        if (builder->create_flags &
            VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_KHR) {
@@ -139,8 +271,8 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +               goto fail_lookup;
 +            }
 +         }
-       }
- 
++      }
++
 +      /* Hits already belong to the cache. Remember them so that inserting the
 +       * newly compiled stages does not write them to the disk cache again.
 +       */
@@ -148,8 +280,8 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
 +      for (unsigned i = 0; i < ARRAY_SIZE(shaders); ++i) {
 +         if (shaders[i])
 +            cached_stages |= 1u << i;
-+      }
-+
+       }
+ 
        result = tu_compile_shaders(builder->device,
                                    builder->create_flags,
                                    stage_infos,
@@ -158,16 +290,32 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
                                    keys,
                                    &builder->layout,
                                    pipeline_blake3,
-@@ -2101,7 +2143,7 @@
- 
-          if (!serialized) {
-             result = VK_ERROR_OUT_OF_HOST_MEMORY;
--            goto fail;
+@@ -2050,12 +2141,19 @@
+       if (retain_nir) {
+          nir_shaders =
+             tu_nir_shaders_init(builder->device, &nir_blake3, sizeof(nir_blake3));
+-         for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+-              stage < ARRAY_SIZE(nir); stage = static_cast<mesa_shader_stage>(stage + 1)) {
+-            if (!post_link_nir[stage])
++         bool serialized = nir_shaders != NULL;
++         for (unsigned i = 0; i < ARRAY_SIZE(post_link_nir); ++i) {
++            if (!post_link_nir[i])
+                continue;
+-
+-            nir_shaders->nir[stage] = post_link_nir[stage];
++            if (serialized)
++               serialized = tu_serialize_nir(post_link_nir[i], &nir_shaders->nir[i]);
++            ralloc_free(post_link_nir[i]);
++            post_link_nir[i] = NULL;
++         }
++
++         if (!serialized) {
++            result = VK_ERROR_OUT_OF_HOST_MEMORY;
 +            goto fail_lookup;
           }
  
           nir_shaders = tu_nir_cache_insert(builder->cache, nir_shaders);
-@@ -2109,7 +2151,7 @@
+@@ -2063,7 +2161,7 @@
  
        for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < ARRAY_SIZE(nir);
             stage = static_cast<mesa_shader_stage>(stage + 1)) {
@@ -176,7 +324,78 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
              continue;
  
           shaders[stage] = tu_pipeline_cache_insert(builder->cache, shaders[stage]);
-@@ -2245,6 +2287,15 @@
+@@ -2109,16 +2207,11 @@
+       }
+    }
+ 
+-   /* We may have deduplicated a cache entry, in which case our original
+-    * post_link_nir may be gone.
+-    */
++   /* Use the actual cache owner after deduplication. */
+    if (nir_shaders) {
+-      for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+-           stage < ARRAY_SIZE(nir); stage = static_cast<mesa_shader_stage>(stage + 1)) {
+-         if (nir_shaders->nir[stage]) {
+-            post_link_nir[stage] = nir_shaders->nir[stage];
+-         }
+-      }
++      for (unsigned i = 0; i < ARRAY_SIZE(owners); ++i)
++         if (nir_shaders->nir[i].data)
++            owners[i] = nir_shaders;
+    }
+ 
+    /* In the case where we're building a library without link-time
+@@ -2130,8 +2223,8 @@
+       for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+            stage < ARRAY_SIZE(library->shaders);
+            stage = static_cast<mesa_shader_stage>(stage + 1)) {
+-         if (!post_link_nir[stage] && library->shaders[stage].nir) {
+-            post_link_nir[stage] = library->shaders[stage].nir;
++         if (!owners[stage] && library->shaders[stage].owner) {
++            owners[stage] = library->shaders[stage].owner;
+             keys[stage] = library->shaders[stage].key;
+          }
+ 
+@@ -2160,24 +2253,20 @@
+       }
+    }
+ 
+-   if (pipeline_contains_all_shader_state(pipeline)) {
+-      /* It doesn't make much sense to use RETAIN_LINK_TIME_OPTIMIZATION_INFO
+-       * when compiling all stages, but make sure we don't leak.
+-       */
+-      if (nir_shaders)
+-         vk_pipeline_cache_object_unref(&builder->device->vk,
+-                                        &nir_shaders->base);
+-   } else {
+-      struct tu_graphics_lib_pipeline *library =
+-         tu_pipeline_to_graphics_lib(pipeline);
+-      library->nir_shaders = nir_shaders;
+-      for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+-           stage < ARRAY_SIZE(library->shaders);
+-           stage = static_cast<mesa_shader_stage>(stage + 1)) {
+-         library->shaders[stage].nir = post_link_nir[stage];
+-         library->shaders[stage].key = keys[stage];
+-      }
+-   }
++   if (!pipeline_contains_all_shader_state(pipeline)) {
++      struct tu_graphics_lib_pipeline *library = tu_pipeline_to_graphics_lib(pipeline);
++      for (unsigned i = 0; i < ARRAY_SIZE(library->shaders); ++i) {
++         library->shaders[i].key = keys[i];
++         if (owners[i]) {
++            /* The child library can be destroyed before its parent. */
++            vk_pipeline_cache_object_ref(&owners[i]->base);
++            library->shaders[i].owner = owners[i];
++            library->shaders[i].nir = owners[i]->nir[i];
++         }
++      }
++   }
++   if (nir_shaders)
++      vk_pipeline_cache_object_unref(&builder->device->vk, &nir_shaders->base);
+ 
+    for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
+         stage < ARRAY_SIZE(shaders); stage = static_cast<mesa_shader_stage>(stage + 1)) {
+@@ -2199,6 +2288,15 @@
  
     return VK_SUCCESS;
  
@@ -192,10 +411,75 @@ diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipel
  fail:
     if (nir_shaders)
        vk_pipeline_cache_object_unref(&builder->device->vk,
+@@ -4579,9 +4677,9 @@
+       struct tu_graphics_lib_pipeline *library =
+          tu_pipeline_to_graphics_lib(pipeline);
+ 
+-      if (library->nir_shaders)
+-         vk_pipeline_cache_object_unref(&dev->vk,
+-                                        &library->nir_shaders->base);
++      for (const auto &stage : library->shaders)
++         if (stage.owner)
++            vk_pipeline_cache_object_unref(&dev->vk, &stage.owner->base);
+ 
+       for (unsigned i = 0; i < library->num_sets; i++) {
+          if (library->layouts[i])
+diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
+--- a/src/freedreno/vulkan/tu_pipeline.h
++++ b/src/freedreno/vulkan/tu_pipeline.h
+@@ -63,6 +63,15 @@
+    bool valid;
+ };
+ 
++/* Radix retains each linked stage as a compact, immutable byte stream.
++ * The pipeline-cache object owns these bytes. Library entries are views
++ * with a reference to that object, including when libraries are nested.
++ */
++struct tu_serialized_nir {
++   void *data;
++   size_t size;
++};
++
+ struct tu_nir_shaders
+ {
+    struct vk_pipeline_cache_object base;
+@@ -70,7 +79,7 @@
+    /* This is optional, and is only filled out when a library pipeline is
+     * compiled with RETAIN_LINK_TIME_OPTIMIZATION_INFO.
+     */
+-   nir_shader *nir[MESA_SHADER_STAGES];
++   struct tu_serialized_nir nir[MESA_SHADER_STAGES];
+ };
+ 
+ extern const struct vk_pipeline_cache_object_ops tu_nir_shaders_ops;
+@@ -244,9 +253,9 @@
+    /* For vk_graphics_pipeline_state */
+    void *state_data;
+ 
+-   struct tu_nir_shaders *nir_shaders;
+    struct {
+-      nir_shader *nir;
++      struct tu_nir_shaders *owner;
++      struct tu_serialized_nir nir;
+       struct tu_shader_key key;
+    } shaders[MESA_SHADER_FRAGMENT + 1];
+ 
 diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
 --- a/src/freedreno/vulkan/tu_shader.cc
 +++ b/src/freedreno/vulkan/tu_shader.cc
-@@ -4575,6 +4575,9 @@
+@@ -4000,6 +4000,10 @@
+             continue;
+ 
+          nir_out[stage] = nir_shader_clone(NULL, nir[stage]);
++         if (!nir_out[stage]) {
++            result = VK_ERROR_OUT_OF_HOST_MEMORY;
++            goto fail;
++         }
+       }
+    }
+ 
+@@ -4086,7 +4090,10 @@
+    for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < MESA_SHADER_STAGES;
          stage = static_cast<mesa_shader_stage>(stage + 1)) {
        if (shaders[stage]) {
 -         tu_shader_destroy(device, shaders[stage]);
