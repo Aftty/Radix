@@ -1,0 +1,165 @@
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -6355,6 +6355,16 @@ ir3_compile_shader_nir(struct ir3_compiler *compiler,
+       so->constlen = MAX2(so->constlen, 8);
+    }
+ 
++   /* Extra packets can cause repeated VS invocations. Record eligibility
++    * only, without changing IR, scheduling or generated instructions.
++    */
++   if (so->type == MESA_SHADER_VERTEX && compiler->dev_id) {
++      const uint32_t chip = compiler->dev_id->chip_id;
++      if (chip == 0x44050000 || chip == 0x44050001 || chip == 0x44050100)
++         so->has_no_side_effects = !ctx->s->info.writes_memory &&
++                                   !ctx->s->info.uses_wide_subgroup_intrinsics;
++   }
++
+    if (so->type == MESA_SHADER_FRAGMENT) {
+       so->empty = is_empty(ir) && so->outputs_count == 0 &&
+                   so->num_sampler_prefetch == 0;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9699,6 +9699,33 @@ tu_CmdDrawMultiEXT(VkCommandBuffer commandBuffer,
+ }
+ TU_GENX(tu_CmdDrawMultiEXT);
+ 
++/* Experimental A830/831 direct draws only. Multiple instances would
++ * invert instance/chunk order. Restart or PrimitiveID can observe packet
++ * boundaries, as can queries, geometry stages and side effects.
++ */
++static bool
++radix_can_split(const tu_cmd_buffer *cmd, uint32_t count,
++                uint32_t instances, uint32_t first)
++{
++   const auto &s = cmd->state;
++   const auto &ia = cmd->vk.dynamic_graphics_state.ia;
++   if (!cmd->device->physical_device->radix_split_indexed ||
++       count <= 6144 || count % 3 || instances != 1 ||
++       first > s.max_index_count || count > s.max_index_count - first ||
++       ia.primitive_topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ||
++       ia.primitive_restart_enable || cmd->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
++       s.radix_active_queries || s.predication_active || s.rp.xfb_used ||
++       s.sw_multiview || s.vk_mv.view_mask || s.pipeline_has_tess ||
++       s.shaders[MESA_SHADER_GEOMETRY]->variant ||
++       s.shaders[MESA_SHADER_TESS_CTRL]->variant ||
++       s.shaders[MESA_SHADER_TESS_EVAL]->variant)
++      return false;
++   const auto *vs = s.shaders[MESA_SHADER_VERTEX]->variant;
++   const auto *fs = s.shaders[MESA_SHADER_FRAGMENT]->variant;
++   return vs && fs && vs->has_no_side_effects && !vs->stream_output.num_outputs &&
++          fs->has_no_side_effects && !fs->reads_primid;
++}
++
+ template <chip CHIP>
+ VKAPI_ATTR void VKAPI_CALL
+ tu_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+@@ -9715,13 +9742,23 @@ tu_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+ 
+    tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
+ 
+-   tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
+-   tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
+-   tu_cs_emit(cs, instanceCount);
+-   tu_cs_emit(cs, indexCount);
+-   tu_cs_emit(cs, firstIndex);
+-   tu_cs_emit_qw(cs, cmd->state.index_va);
+-   tu_cs_emit(cs, cmd->state.max_index_count);
++   /* Emit VS parameters and update draw accounting only once. DrawID
++    * remains zero and the index buffer base and vertex offset never move.
++    */
++   const bool split = radix_can_split(cmd, indexCount, instanceCount, firstIndex);
++   do {
++      const uint32_t n = split ? MIN2(indexCount, 6144u) : indexCount;
++      tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
++      tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
++      tu_cs_emit(cs, instanceCount);
++      tu_cs_emit(cs, n);
++      tu_cs_emit(cs, firstIndex);
++      tu_cs_emit_qw(cs, cmd->state.index_va);
++      tu_cs_emit(cs, cmd->state.max_index_count);
++      indexCount -= n;
++      if (indexCount)
++         firstIndex += n;
++   } while (indexCount);
+ 
+    trace_end_draw(&cmd->rp_trace, cs);
+ }
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -645,6 +645,7 @@ struct tu_cmd_state
+     * but they use the same {START,STOP}_PRIMITIVE_CTRS control.
+     */
+    uint32_t prim_counters_running;
++   uint32_t radix_active_queries;
+ 
+    bool prim_generated_query_running_before_rp;
+    bool vtx_stats_query_running_before_rp;
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -132,6 +132,8 @@ tu_device_get_cache_uuid(struct tu_physical_device *device, void *uuid)
+    if (!tu_device_get_build_id(&ctx))
+       return -1;
+ 
++   if (device->radix_split_indexed)
++      _mesa_blake3_update(&ctx, "radix-split-v1", sizeof("radix-split-v1"));
+    if (device->a840_tex_helpers)
+       _mesa_blake3_update(&ctx, "a840_tex_helpers", 16);
+    _mesa_blake3_update(&ctx, &chip_id, sizeof(chip_id));
+@@ -1730,6 +1732,13 @@ static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
+    .minImageTransferGranularity = { 1, 1, 1 },
+ };
+ 
++static bool
++radix_split_app(const char *gpu, const char *app, bool enabled)
++{
++   return enabled && app && !strcmp(app, "Cyberpunk2077.exe") &&
++          (!strcmp(gpu, "Adreno (TM) 830") || !strcmp(gpu, "Adreno (TM) 831"));
++}
++
+ static void
+ radix_init_budget(struct tu_physical_device *device, const char *fd_name)
+ {
+@@ -1760,6 +1769,9 @@ tu_physical_device_init(struct tu_physical_device *device,
+    }
+ 
+    radix_init_budget(device, fd_name);
++   device->radix_split_indexed =
++      radix_split_app(fd_name, instance->vk.app_info.app_name,
++                      debug_get_bool_option("TU_A83X_CP2077_SPLIT", false));
+ 
+    const struct fd_dev_info info = fd_dev_info(&device->dev_id);
+    assert(info.chip);
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -110,6 +110,7 @@ struct tu_physical_device
+    int local_fd;
+    /* Only true when the startup debug mask permanently selects SYSMEM. */
+    bool a840_sysmem_fast;
++   bool radix_split_indexed;
+ 
+    bool has_local;
+    int64_t local_major;
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -1469,6 +1469,7 @@ tu_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
++   cmdbuf->state.radix_active_queries++;
+    assert(query < pool->size);
+ 
+    switch (pool->vk.query_type) {
+@@ -2242,6 +2243,7 @@ tu_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
++   cmdbuf->state.radix_active_queries--;
+    assert(query < pool->size);
+ 
+    switch (pool->vk.query_type) {

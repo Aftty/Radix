@@ -1,0 +1,41 @@
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1542,10 +1542,10 @@ a8xx_vpc_cache_sm = GPUProps(
+         gmem_vpc_bv_pos_buf_size = 20 * 1024,
+ )
+ 
+-add_gpus([
+-       GPUId(chip_id=0xffff44010000, name="Adreno (TM) 810"),
+-       GPUId(chip_id=0xffff44010200, name="Adreno (TM) 812"),
+-    ], A6xxGPUInfo(
++# Keep identical hardware parameters but distinct records. Per-model
++# workarounds must never depend on the two chips sharing an info pointer.
++def a8xx_small():
++    return A6xxGPUInfo(
+         CHIP.A8XX,
+         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen1, a8xx_vpc_cache_sm, GPUProps(
+             # No RT support
+@@ -1566,7 +1566,10 @@ add_gpus([
+         wave_granularity = 2,
+         fibers_per_sp = 64 * 2 * 32,
+         raw_magic_regs = a8xx_base_raw_magic_regs,
+-    ))
++    )
++
++add_gpus([GPUId(chip_id=0xffff44010000, name="Adreno (TM) 810")], a8xx_small())
++add_gpus([GPUId(chip_id=0xffff44010200, name="Adreno (TM) 812")], a8xx_small())
+ 
+ add_gpus([
+         GPUId(chip_id=0xffff44030000, name="Adreno (TM) 825"),
+@@ -1611,6 +1614,10 @@ add_gpus([
+     ))
+ 
+ add_gpus([
++        # Linux a8xx_catalog.c identifies 0x44030a00 as the 2432 KiB,
++        # two-slice A829. KGSL can insert the slice count in bits 7:4.
++        GPUId(chip_id=0x44030a00, name="Adreno (TM) 829"),
++        GPUId(chip_id=0xffff44030a00, name="Adreno (TM) 829"),
+         GPUId(chip_id=0xffff44030a20, name="Adreno (TM) 829"),
+         GPUId(chip_id=0x44030a20, name="Adreno (TM) 829"), # KGSL
+     ], A6xxGPUInfo(

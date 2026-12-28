@@ -59,6 +59,18 @@ def render(mesa):
     return source
 
 
+def render_ir3(mesa):
+    p = mesa / 'src/freedreno/ir3'
+
+    def body(path, name):
+        s = (p / path).read_text()
+        a = s.index('\n' + name + '(')
+        return s[a:s.index('\n}', a) + 2]
+    return (Path(__file__).with_name('devices.c.in').read_text()
+            .replace('// PARSE', body('tests/delay.c', 'parse_asm'))
+            .replace('// TEX_TYPE', body('ir3_compiler_nir.c', 'get_tex_dest_type')))
+
+
 def configure(mesa, host, build):
     # Add a test target to a disposable copy only. The Android input is untouched.
     if not host.exists():
@@ -75,17 +87,28 @@ executable('radix_layout', ['radix_layout.cc', freedreno_xml_header_files],
   dependencies: [idep_mesautil, idep_libfreedreno_common],
   include_directories: [inc_include, inc_src, inc_freedreno])
 """)
+    ir3 = host / 'src/freedreno/ir3'
+    (ir3 / 'radix_ir3.c').write_text(render_ir3(mesa))
+    project = ir3 / 'meson.build'
+    if 'radix_ir3.c' not in project.read_text():
+        with project.open('a') as f:
+            f.write("""
+executable('radix_ir3', 'radix_ir3.c', link_with: libfreedreno_ir3,
+  dependencies: [idep_mesautil, idep_nir], include_directories: [inc_freedreno, inc_include, inc_src])
+""")
     pins = json.loads((ROOT / 'upstream.json').read_text())
     os.environ.update(MESA_GIT_SHA1_OVERRIDE=pins['mesa'],
                       MESON_PACKAGE_CACHE_DIR=str(ROOT / 'sources/wraps'))
+    # Softpipe enables full native NIR for IR3 instead of nir_stub. Android is separate.
     if not (build / 'build.ninja').exists():
         subprocess.run(['meson', 'setup', build, host, '-Dplatforms=', '-Dglx=disabled',
-                        '-Degl=disabled', '-Dgallium-drivers=', '-Dvulkan-drivers=',
+                        '-Degl=disabled', '-Dgallium-drivers=softpipe', '-Dvulkan-drivers=',
                         '-Dtools=freedreno', '-Dllvm=disabled', '-Dgbm=disabled',
-                        '-Dopengl=false', '-Dgles1=disabled', '-Dgles2=disabled',
-                        '-Dvideo-codecs=', '--buildtype=debugoptimized', '--wrap-mode=nodownload'],
+                        '-Dopengl=true', '-Dgles1=disabled', '-Dgles2=disabled',
+                        '-Dvideo-codecs=', '--buildtype=debug', '--wrap-mode=nodownload'],
                        check=True)
     targets = ['src/freedreno/fdl/' + x for x in ('fd6_layout', 'radix_layout')]
+    targets.append('src/freedreno/ir3/radix_ir3')
     subprocess.run(['ninja', '-C', build, '-j', os.getenv('BUILD_JOBS', '4'), *targets],
                    check=True)
     for target in targets:

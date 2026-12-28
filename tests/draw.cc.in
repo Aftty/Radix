@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Capture packets from the actual direct and indexed-indirect entrypoints.
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <vulkan/vulkan_core.h>
+enum chip { A8XX = 8 };
+enum { MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT, MESA_SHADER_GEOMETRY,
+       MESA_SHADER_TESS_CTRL, MESA_SHADER_TESS_EVAL };
+struct variant {
+   bool has_no_side_effects = true, reads_primid = false;
+   struct { unsigned num_outputs; } stream_output{};
+};
+struct shader { struct variant *variant; };
+struct tu_cs { std::vector<uint32_t> words; };
+struct info { struct { bool indirect_draw_wfm_quirk; } props; };
+struct physical { bool radix_split_indexed; struct info *info; };
+struct device { physical *physical_device; };
+struct tu_cmd_buffer {
+   struct device *device;
+   tu_cs draw_cs;
+   int rp_trace;
+   struct {
+      struct {
+         struct { uint32_t primitive_topology; bool primitive_restart_enable; } ia;
+      } dynamic_graphics_state;
+      VkCommandBufferLevel level;
+   } vk;
+   struct {
+      shader *shaders[5];
+      uint64_t index_va;
+      uint32_t max_index_count, radix_active_queries;
+      bool predication_active, sw_multiview, pipeline_has_tess;
+      struct { bool xfb_used; } rp;
+      struct { uint32_t view_mask; } vk_mv;
+   } state;
+};
+struct tu_buffer { uint64_t vk; };
+#define VK_FROM_HANDLE(T,n,v) T *n = reinterpret_cast<T *>(v)
+#define MIN2(a,b) ((a)<(b)?(a):(b))
+#define MAX2(a,b) ((a)>(b)?(a):(b))
+#define A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(x) (x)
+#define A6XX_CP_DRAW_INDIRECT_MULTI_1_DST_OFF(x) ((x)<<16)
+enum { CP_DRAW_INDX_OFFSET = 1, CP_DRAW_INDX_INDIRECT, CP_DRAW_INDIRECT_MULTI,
+       DI_SRC_SEL_DMA, INDIRECT_OP_INDEXED };
+static void tu_cs_emit(tu_cs *cs, uint32_t n) { cs->words.push_back(n); }
+static void tu_cs_emit_qw(tu_cs *cs, uint64_t n) { tu_cs_emit(cs,n); tu_cs_emit(cs,n>>32); }
+static void tu_cs_emit_pkt7(tu_cs *cs, uint32_t op, unsigned n)
+{ tu_cs_emit(cs, op<<16 | n); }
+static uint32_t tu_draw_initiator(tu_cmd_buffer *, int mode) { return mode; }
+static void trace_end_draw(int *trace, tu_cs *) { ++*trace; }
+static uint64_t vk_buffer_address(uint64_t *va, uint64_t off) { return *va + off; }
+template<chip> static bool tu6_indirect_draw_quirk(tu_cmd_buffer *, bool) { return false; }
+template<chip> static void tu6_emit_empty_vs_params(tu_cmd_buffer *) {}
+static void draw_wfm(tu_cmd_buffer *) { assert(false); }
+static uint32_t vs_params_offset(tu_cmd_buffer *) { return 8; }
+static uint32_t calls, total;
+template<chip> static void tu6_draw_common(tu_cmd_buffer *, tu_cs *, bool indexed, uint32_t size)
+{ assert(indexed); ++calls; total = size; }
+
+// PARAMS
+static std::vector<ir3_driver_params_vs> params;
+template<chip> static void tu6_emit_vs_params(tu_cmd_buffer *, tu_cs *, uint32_t draw,
+                                            uint32_t base, uint32_t instance,
+                                            uint32_t offset = 0, bool indirect = false)
+{
+   assert(!indirect || (!draw && !base && !instance));
+   params.push_back(tu6_build_driver_params_vs(draw, base, instance, 0, offset));
+}
+// DRAW
+
+int main()
+{
+   const char *app = "Cyberpunk2077.exe";
+   const char *a830 = "Adreno (TM) 830";
+   const char *a831 = "Adreno (TM) 831";
+   assert(radix_split_app(a830, app, true) && radix_split_app(a831, app, true));
+   assert(!radix_split_app(a830, app, false));
+   assert(!radix_split_app(a830, nullptr, true));
+   assert(!radix_split_app(a830, "Cyberpunk2077.exe.bak", true));
+   for (auto gpu : {"810","812","825","829","840","845","850"}) {
+      char name[32];
+      snprintf(name, sizeof(name), "Adreno (TM) %s", gpu);
+      assert(!radix_split_app(name, app, true));
+   }
+   variant v, f;
+   shader vs{&v}, fs{&f}, empty{nullptr};
+   info info{};
+   physical phys{true, &info};
+   device device{&phys};
+   tu_cmd_buffer cmd{};
+   cmd.device = &device;
+   cmd.state.index_va = 0x123456789ULL;
+   cmd.state.max_index_count = UINT32_MAX;
+   auto &ia = cmd.vk.dynamic_graphics_state.ia;
+   ia.primitive_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+   for (auto &s : cmd.state.shaders) s = &empty;
+   cmd.state.shaders[MESA_SHADER_VERTEX] = &vs;
+   cmd.state.shaders[MESA_SHADER_FRAGMENT] = &fs;
+   auto &words = cmd.draw_cs.words;
+   auto cb = reinterpret_cast<VkCommandBuffer>(&cmd);
+   unsigned checks = 0;
+   auto check = [&](uint32_t n = 6147, uint32_t chunks = 1, uint32_t instances = 1,
+                    uint32_t first = 17) {
+      params.clear(); words.clear(); calls = 0; cmd.rp_trace = 0;
+      tu_CmdDrawIndexed<A8XX>(cb, n, instances, first, -13, 99);
+      assert(calls == 1 && total == n && cmd.rp_trace == 1 && params.size() == 1);
+      assert(params[0].vtxid_base == uint32_t(-13) && params[0].instid_base == 99 &&
+             !params[0].draw_id && !params[0].draw_id_offset);
+      assert(words.size() == chunks * 8);
+      uint64_t consumed = 0;
+      for (unsigned i = 0; i < words.size(); i += 8) {
+         assert(words[i] == ((CP_DRAW_INDX_OFFSET << 16) | 7) && words[i+2] == instances);
+         assert(words[i+4] == first + consumed);
+         assert(words[i+5] == 0x23456789 && words[i+6] == 1 && words[i+7] == UINT32_MAX);
+         if (chunks > 1) assert(words[i+3] <= 6144 && words[i+3] % 3 == 0);
+         consumed += words[i+3];
+      }
+      assert(consumed == n);
+      ++checks;
+   };
+   for (unsigned n : {0, 1, 6141, 6143, 6144, 6145, 6146}) check(n);
+   check(6147,2); check(12288,2); check(12291,3); check(6147,1,0); check(6147,1,2);
+   check(6147,1,1,UINT32_MAX-6146); check(6147,2,1,UINT32_MAX-6147);
+   for (auto flag : {&ia.primitive_restart_enable, &cmd.state.predication_active,
+                     &cmd.state.pipeline_has_tess, &cmd.state.rp.xfb_used,
+                     &cmd.state.sw_multiview, &f.reads_primid}) {
+      *flag = true; check(); *flag = false;
+   }
+   for (auto flag : {&v.has_no_side_effects, &f.has_no_side_effects, &phys.radix_split_indexed}) {
+      *flag = false; check(); *flag = true;
+   }
+   ia.primitive_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; check();
+   ia.primitive_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+   cmd.vk.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY; check();
+   cmd.vk.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+   cmd.state.radix_active_queries = 1; check(); cmd.state.radix_active_queries = 0;
+   cmd.state.vk_mv.view_mask = 1; check(); cmd.state.vk_mv.view_mask = 0;
+   v.stream_output.num_outputs = 1; check(); v.stream_output.num_outputs = 0;
+   empty.variant = &v; check(); empty.variant = nullptr;
+
+   // The CP reads per-draw base vertex/instance from the indirect buffer.
+   // Verify packet address, offset and DrawID carry, without emulating a GPU.
+   tu_buffer buf{0x100000000ULL};
+   words.clear(); params.clear();
+   uint32_t stride = sizeof(VkDrawIndexedIndirectCommand);
+   unsigned limit = tu_indirect_draw_max_count<A8XX>(stride);
+   tu_CmdDrawIndexedIndirect<A8XX>(cb, reinterpret_cast<VkBuffer>(&buf), 16, limit + 2, stride);
+   assert(words.size() == 20 && params.size() == 2);
+   for (unsigned i = 0; i < 2; i++) {
+      auto packet = words.data() + i * 10;
+      assert(packet[0] == ((CP_DRAW_INDIRECT_MULTI << 16) | 9));
+      assert(packet[2] == (INDIRECT_OP_INDEXED | (8 << 16)));
+      assert(packet[3] == (i ? 2 : limit));
+      assert(packet[7] == 16 + i * stride * limit && packet[8] == 1 && packet[9] == stride);
+      assert(params[i].draw_id_offset == i * limit);
+   }
+   printf("%u direct cases and indexed indirect DrawID carry passed\n", checks);
+}

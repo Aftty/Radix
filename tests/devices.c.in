@@ -1,0 +1,140 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * This runs Mesa's generated records and real lookup / IR3 functions.
+ * Unregistered hardware is never substituted with a different compiler.
+ */
+#include <assert.h>
+#include <err.h>
+#include <stdio.h>
+#include "ir3.h"
+#include "ir3_assembler.h"
+#include "ir3_compiler.h"
+#include "ir3_shader.h"
+#include "nir.h"
+
+static const struct {
+   uint32_t chip, model, gmem_kb, slices;
+   bool exact, fuse;
+} expected[] = {
+   {0x44010000, 810, 576, 1, false, true},
+   {0x44010200, 812, 576, 1, false, true},
+   {0x44030000, 825, 2432, 2, false, true},
+   {0x44030a00, 829, 2432, 2, true, true},
+   {0x44030a20, 829, 2432, 2, true, true},
+   {0x44050000, 830, 12288, 3, false, true},
+   {0x44050001, 830, 12288, 3, true, true},
+   {0x44050100, 831, 12288, 3, true, false},
+   {0x44050a31, 840, 18432, 3, false, true},
+   {0x44050a21, 840, 12288, 2, false, true},
+};
+
+static const struct fd_dev_info *
+lookup(uint64_t chip)
+{
+   struct fd_dev_id id = { .chip_id = chip };
+   return fd_dev_info_raw(&id);
+}
+
+static void
+check_devices(void)
+{
+   const uint64_t wildcard = UINT64_C(0xffff00000000);
+   const uint64_t fuse[] = {0, UINT64_C(0x123400000000), wildcard};
+   unsigned runs = 0;
+   for (unsigned i = 0; i < ARRAY_SIZE(expected); ++i) {
+      const uint32_t c = expected[i].chip;
+      char name[32];
+      snprintf(name, sizeof(name), "Adreno (TM) %u", expected[i].model);
+      for (unsigned f = 0; f < ARRAY_SIZE(fuse); ++f) {
+         for (unsigned kgsl = 0; kgsl < 2; ++kgsl) {
+            struct fd_dev_id id = {
+               .gpu_id = kgsl ? (c >> 24) * 100 + ((c >> 16) & 255) * 10 + ((c >> 8) & 255) : 0,
+               .chip_id = c | fuse[f],
+            };
+            const struct fd_dev_rec *rec = fd_dev_rec_find(&id);
+            const struct fd_dev_info *info = fd_dev_info_raw(&id);
+            ++runs;
+            if (f && !expected[i].fuse) {
+               assert(!info && !fd_dev_name(&id) && !rec);
+               continue;
+            }
+            assert(info && rec && rec->info == info);
+            assert(!strcmp(fd_dev_name(&id), name));
+            assert(info->gmem_size == expected[i].gmem_kb * 1024);
+            assert(info->num_slices == expected[i].slices);
+            assert(rec->id.chip_id == (c | (!f && expected[i].exact ? 0 : wildcard)));
+         }
+      }
+   }
+   const uint32_t absent[] = {
+      0x44010001, 0x44010100, 0x44010201, 0x44030001, 0x44030900, 0x44030a01,
+      0x44030a10, 0x44030a21, 0x44030aff, 0x44050002, 0x44050101,
+      0x44050a20, 0x44050a30, 0x44050a32, 0x44041430, 0x44041400,
+      0x44051431, 0x44051401, 0x44051430, 0x44041431,
+   };
+   for (unsigned i = 0; i < ARRAY_SIZE(absent); ++i)
+      for (unsigned f = 0; f < ARRAY_SIZE(fuse); ++f) {
+         struct fd_dev_id id = { .chip_id = absent[i] | fuse[f] };
+         assert(!fd_dev_info_raw(&id) && !fd_dev_name(&id) && !fd_dev_rec_find(&id));
+         ++runs;
+      }
+   assert(!lookup(UINT64_C(0x1000044030a00)));
+   assert(lookup(0x44030a00) == lookup(0x44030a20));
+   assert(lookup(0x44010000) != lookup(0x44010200));
+   assert(!memcmp(lookup(0x44010000), lookup(0x44010200), sizeof(struct fd_dev_info)));
+   assert(lookup(0x44050a31) != lookup(0x44050a21));
+   printf("%u exact, KGSL, fuse, precedence and negative device checks passed\n", runs);
+}
+
+static struct ir3_shader *
+// PARSE
+static type_t
+// TEX_TYPE
+
+static void
+check_pair(struct ir3_compiler *c, const char *source, opc_t producer, bool address)
+{
+   struct ir3_shader *shader = parse_asm(c, source);
+   struct ir3_block *block = ir3_start_block(shader->variants->ir);
+   struct ir3_instruction *a = NULL, *b = NULL;
+   foreach_instr (instr, &block->instr_list) {
+      if (is_meta(instr))
+         continue;
+      if (!a)
+         a = instr;
+      else if (!b)
+         b = instr;
+   }
+   assert(a && b && a->opc == producer);
+   unsigned delay = ir3_delayslots(c, a, b, 0, false);
+   printf("IR3 %s reference %s -> %u slots\n", fd_dev_name(c->dev_id), source, delay);
+   assert(delay == (address ? c->delay_slots.non_alu : c->delay_slots.alu_to_alu));
+   ir3_shader_destroy(shader);
+}
+
+int main(void)
+{
+   check_devices();
+   /* Establish an A8xx control, not a prediction for A845/A850. */
+   struct fd_dev_id id = { .chip_id = 0x44050001 };
+   struct ir3_compiler *c = ir3_compiler_create(NULL, &id, fd_dev_info_raw(&id),
+                                               &(struct ir3_compiler_options){});
+   assert(c && c->gen == 8);
+   assert(!ir3_supports_rpt(c, OPC_RCP));
+   assert(ir3_supports_rpt(c, OPC_RSQ) && ir3_supports_rpt(c, OPC_LOG2));
+   assert(!ir3_supports_rpt(c, OPC_DP2ACC) && !ir3_supports_rpt(c, OPC_DP4ACC));
+   nir_tex_instr query = {.dest_type = nir_type_uint32};
+   assert(get_tex_dest_type(&query) == TYPE_U32);
+   query.dest_type = nir_type_uint16;
+   assert(get_tex_dest_type(&query) == TYPE_U16);
+   check_pair(c, "mova a0.x, hr0.x mov.f32f32 r1.x, c<a0.x + 4>", OPC_MOV, true);
+   check_pair(c, "dp4acc r0.z, (unsigned)r0.w, (unsigned)r0.w, r0.z add.u r1.x, r0.z, r1.y", OPC_DP4ACC, false);
+   assert(!c->info->props.has_dp2acc);
+   ir3_compiler_destroy(c);
+   /* ir3-cat3.xml only encodes DP2ACC on 600..799. */
+   id = (struct fd_dev_id){ .gpu_id = 650 };
+   c = ir3_compiler_create(NULL, &id, fd_dev_info_raw(&id), &(struct ir3_compiler_options){});
+   assert(c && c->info->props.has_dp2acc);
+   check_pair(c, "dp2acc r0.z, (signed)(low)r0.w, (low)r0.w, r0.z add.u r1.x, r0.z, r1.y", OPC_DP2ACC, false);
+   ir3_compiler_destroy(c);
+   return 0;
+}

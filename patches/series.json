@@ -138,5 +138,19 @@
       "android"
     ],
     "summary": "Optional custom-loader AHB allocation with TU_A840_UBWC_REQUEST=1, QCOM GPU-only probe and normal retry."
+  },
+  {
+    "file": "a8xx-ids.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Separate A810 and A812 records, add exact and fuse wildcard matches for A829 A00."
+  },
+  {
+    "file": "a83x-indexed.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Opt-in TU_A83X_CP2077_SPLIT=1 for eligible Cyberpunk2077.exe direct indexed triangle lists only."
   }
 ]
