@@ -1,0 +1,20 @@
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -1263,6 +1263,16 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
+    const char *name = fd_dev_name(&phys->dev_id);
+    const bool a840 = name && !strcmp(name, "Adreno (TM) 840");
+    const bool rgb = a840 && radix_rgb(ci, hal);
++   /* A known channel-order conflict cannot be repaired by a modifier.
++    * Do not let it reach gralloc's permissive legacy gmsm path. Leave
++    * opaque HAL formats and images outside the RGB policy alone.
++    */
++   if (a840 && !rgb &&
++       ((hal == HAL_PIXEL_FORMAT_BGRA_8888 && radix_rgb(ci, HAL_PIXEL_FORMAT_RGBA_8888)) ||
++        ((hal == HAL_PIXEL_FORMAT_RGBA_8888 || hal == HAL_PIXEL_FORMAT_RGBX_8888) &&
++         radix_rgb(ci, HAL_PIXEL_FORMAT_BGRA_8888))))
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++
+    if (rgb && (!handle || handle->numFds > 3))
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    u_gralloc_buffer_handle in = { handle, hal, stride, rgb };

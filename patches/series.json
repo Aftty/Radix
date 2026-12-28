@@ -222,5 +222,12 @@
       "android"
     ],
     "summary": "Address each dynamic compute set at its byte offset in A6xx descriptor preloads"
+  },
+  {
+    "file": "a840-channel-order.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Reject conflicting RGBA and BGRA A840 single-plane imports before legacy gralloc can infer a modifier"
   }
 ]
