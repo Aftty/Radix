@@ -1,6 +1,6 @@
-# Radix v1.0.0-r2
+# Radix v1.0.0-r2 (Credits)
 
-Android ARM64 Vulkan test driver for Adreno 840. Radix applies its own patch set directly to a pinned Mesa Turnip tree and builds the KGSL driver with the Android NDK. This branch archives a test build. On-device verification of the display fix is pending. [Radix v1.0.0](https://github.com/Aftty/Radix/releases/tag/v1.0.0) remains the stable release.
+This branch preserves the verified Android ZIP, full source and checksums for [Radix v1.0.0-r2 (Credits)](https://github.com/Aftty/Radix/releases/tag/v1.0.0-r2-credits). The Android ARM64 driver targets Adreno 840. The display change still needs confirmation on hardware. Keep [v1.0.0](https://github.com/Aftty/Radix/releases/tag/v1.0.0) available for rollback.
 
 [Android ZIP](artifacts/Radix-v1.0.0-r2-credits-Android.zip) · [Full source](artifacts/Radix-v1.0.0-r2-credits-source.tar.xz) · [SHA-256 checksums](artifacts/Radix-v1.0.0-r2-credits-SHA256SUMS.txt)
 
@@ -14,9 +14,9 @@ Thank you to the Mesa and Freedreno developers for continuing to build and maint
 
 ## 설치와 확인
 
-이 브랜치에는 기존 r2에 감사 문구를 추가한 시험판을 보관합니다. 드라이버 바이너리와 설정은 동일하므로 기존 r2 사용자는 다시 설치할 필요가 없습니다.
+이 브랜치에는 r2 크레딧 버전의 설치 ZIP과 소스, 체크섬을 보관합니다. 드라이버 바이너리와 설정은 동일하므로 기존 r2 사용자는 다시 설치할 필요가 없습니다.
 
-1. 앱에서 사용하던 정상 드라이버를 보관하세요. 기존 공개본 v1.0.0과 이번 시험판은 구분됩니다.
+1. 앱에서 사용하던 정상 드라이버를 보관하세요. 문제가 생기면 [v1.0.0](https://github.com/Aftty/Radix/releases/tag/v1.0.0)으로 돌아갈 수 있습니다.
 2. Android 11 이상 ARM64 환경에서 사용자 Vulkan 드라이버를 지원하는 앱의 드라이버 가져오기 메뉴를 여세요.
 3. **Radix-v1.0.0-r2-credits-Android.zip**을 압축 그대로 선택하세요. 소스 압축 파일은 개발용입니다.
 4. **Radix v1.0.0-r2**를 선택하고 앱을 완전히 종료한 뒤 다시 시작하세요. 첫 실행은 별도 옵션 없이 진행하세요.
@@ -26,7 +26,7 @@ Thank you to the Mesa and Freedreno developers for continuing to build and maint
 
 ## r1에서 달라진 점
 
-r1에서 조작 버튼은 그대로 보이지만 게임 화면에 반복되는 무늬가 나타났다는 보고를 받아 만든 Adreno 840 시험판입니다. 같은 환경에서 정상 작동한 기준 버전은 공개본 v1.0.0입니다. r2의 기기 테스트는 아직 끝나지 않았습니다.
+r1에서 조작 버튼은 그대로 보이지만 게임 화면에 반복되는 무늬가 나타났다는 보고를 받아 만든 Adreno 840용 버전입니다. 같은 환경에서 정상 작동한 기준 버전은 공개본 v1.0.0입니다. r2의 기기 테스트는 아직 끝나지 않았습니다.
 
 - Android에서 가져온 단일 평면 RGB 화면 버퍼에 메모리 배치 정보가 없으면, 일부 Qualcomm 핸들의 포맷과 압축 표시를 대조합니다. Mesa의 레이아웃 계산 함수로 일반 배치와 UBWC 압축 배치가 각각 필요로 하는 공간을 구합니다.
 - 압축 표시를 읽지 못해도 일반 배치만 들어갈 수 있는 경우에는 일반 배치를 선택합니다. 두 배치 모두 가능하고 근거가 부족하면 기존 경로를 유지합니다. 명시된 배치 정보와 전달받은 행 간격, 오프셋은 보존합니다.
@@ -85,4 +85,4 @@ The log values `format-flags` and `footprint` identify the chosen heuristic. `pl
 
 ## License
 
-Radix changes use GPL-3.0-only. Third-party components retain their original licenses. Keep [LICENSE](LICENSE), [NOTICE](NOTICE) and the matching source archive with this test build.
+Radix changes use GPL-3.0-only. Third-party components retain their original licenses. Keep [LICENSE](LICENSE), [NOTICE](NOTICE) and the matching source archive with this release.
