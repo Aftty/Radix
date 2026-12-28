@@ -146,6 +146,53 @@ struct Sets {
    }
 };
 
+// Two dynamic descriptors share the reserved base. The second starts at dword 16.
+static void prefetch(Vk &vk)
+{
+   auto pool = vk.descriptor_pool();
+   auto src = vk.set_layout(DYN, 1);
+   auto dst = vk.set_layout(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1);
+   auto layout = vk.layout({src, dst});
+   auto buf = vk.buffer(4096, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+   VkDescriptorSet sets[] = {
+      vk.descriptor_set(pool, src, DYN, 1, buf),
+      vk.descriptor_set(pool, dst, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1, buf),
+   };
+   auto p = vk.compute("prefetch.comp", layout);
+   auto c = vk.cmd();
+   vk.begin(c);
+   vk.bind(c, p, VK_PIPELINE_BIND_POINT_COMPUTE);
+   uint32_t offsets[] = {256, 512};
+   vk.fn<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(
+      c, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 2, sets, 2, offsets);
+   vk.fn<PFN_vkCmdDispatch>("vkCmdDispatch")(c, 1, 1, 1);
+   vk.end(c);
+   vk.submit({c});
+}
+
+// Same descriptor layouts, different slot assignments. Exercise both orders
+// in the driver's in-memory shader cache, with no application cache.
+static void sets_cache(Vk &vk, bool independent_first)
+{
+   VkPhysicalDeviceProperties props;
+   vk.fn<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties")(vk.phys, &props);
+   Sets s(vk);
+   std::vector<VkDescriptorSetLayout> layouts(props.limits.maxBoundDescriptorSets + 1, s.empty_layout);
+   layouts[0] = s.layouts[0];
+   layouts[2] = s.layouts[1];
+   layouts[3] = s.layouts[2];
+   auto c = vk.cmd();
+   vk.begin(c);
+   for (bool independent : {independent_first, !independent_first}) {
+      auto layout = vk.layout(layouts, independent ? VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT : 0);
+      auto p = vk.compute("sets023.comp", layout);
+      s.bind(c, layout, {0, 2, 3});
+      s.dispatch(c, p, independent ? 2 : 1);
+   }
+   vk.end(c);
+   vk.submit({c});
+}
+
 static void sets_compute(Vk &vk)
 {
    Sets s(vk);
@@ -274,7 +321,7 @@ static void compute_shader(Vk &vk, const std::string &name)
 // The same with a graphics pipeline, linked from libraries if `libs`. The
 // libraries only know their own set when `independent`, and the final pipeline
 // gets no layout.
-static void sets_graphics(Vk &vk, bool libs, bool independent)
+static void sets_graphics(Vk &vk, bool libs, bool independent, bool together = false)
 {
    Sets s(vk);
    VkImageView color = vk.image(COLOR, COLOR_USE, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -302,7 +349,12 @@ static void sets_graphics(Vk &vk, bool libs, bool independent)
       o.library = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
       if (independent)
          o.layout = vk.layout({}, ind);
-      f.link = {vk.graphics(b), vk.graphics(a), vk.graphics(o)};
+      if (together) {
+         a.library |= b.library;
+         f.link = {vk.graphics(a), vk.graphics(o)};
+      } else {
+         f.link = {vk.graphics(b), vk.graphics(a), vk.graphics(o)};
+      }
       p = vk.link(f);
    } else {
       p = vk.graphics(g);
@@ -445,6 +497,80 @@ static void reclaim(Vk &vk)
    printf("final %llu\n", (unsigned long long)kernel.bytes);
 }
 
+// A vertex input library has no shaders. Its command stream still needs
+// a BO. Exhaust any space remaining in the existing pipeline suballocator.
+static void library_oom(Vk &vk, bool host)
+{
+   VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+   VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+   ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+   VkGraphicsPipelineLibraryCreateInfoEXT lib = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT};
+   lib.flags = VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT;
+   VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &lib};
+   ci.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+   ci.pVertexInputState = &vi;
+   ci.pInputAssemblyState = &ia;
+   auto create = vk.fn<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines");
+   auto destroy = vk.fn<PFN_vkDestroyPipeline>("vkDestroyPipeline");
+   struct Counts { int left, live; } counts = {};
+   VkAllocationCallbacks alloc = {};
+   alloc.pUserData = &counts;
+   alloc.pfnAllocation = [](void *data, size_t size, size_t align, VkSystemAllocationScope) -> void * {
+      auto &n = *static_cast<Counts *>(data);
+      if (!n.left--)
+         return nullptr;
+      void *p;
+      CHECK(posix_memalign(&p, align < sizeof(void *) ? sizeof(void *) : align, size) == 0);
+      n.live++;
+      return p;
+   };
+   alloc.pfnReallocation = [](void *, void *, size_t, size_t, VkSystemAllocationScope) -> void * {
+      CHECK(!"unexpected pipeline reallocation");
+      return nullptr;
+   };
+   alloc.pfnFree = [](void *data, void *p) {
+      if (p) {
+         static_cast<Counts *>(data)->live--;
+         free(p);
+      }
+   };
+
+   VkPipeline p;
+   if (host) {
+      for (int i = 0; i < 16; i++) {
+         counts.left = i;
+         auto r = create(vk.dev, VK_NULL_HANDLE, 1, &ci, &alloc, &p);
+         if (r == VK_SUCCESS) {
+            destroy(vk.dev, p, &alloc);
+            CHECK(i >= 2 && counts.live == 0);
+            return;
+         }
+         CHECK(r == VK_ERROR_OUT_OF_HOST_MEMORY && !p);
+         if (counts.live)
+            fprintf(stderr, "allocation %d leaked %d objects\n", i, counts.live);
+         CHECK(counts.live == 0);
+      }
+      CHECK(!"host allocation test did not recover");
+   } else {
+      kernel.fail_after = 0;
+      std::vector<VkPipeline> live;
+      while (live.size() < 256) {
+         auto r = create(vk.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p);
+         if (kernel.fail_after < 0) {
+            CHECK(r == VK_ERROR_OUT_OF_DEVICE_MEMORY && !p);
+            break;
+         }
+         CHECK(r == VK_SUCCESS);
+         live.push_back(p);
+      }
+      CHECK(kernel.fail_after < 0);
+      for (auto q : live)
+         destroy(vk.dev, q, nullptr);
+      OK(create(vk.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p));
+      destroy(vk.dev, p, nullptr);
+   }
+}
+
 int main(int argc, char **argv)
 {
    CHECK(argc == 4);
@@ -472,6 +598,14 @@ int main(int argc, char **argv)
       sets_graphics(vk, true, false);
    else if (s == "sets-independent")
       sets_graphics(vk, true, true);
+   else if (s == "sets-combined")
+      sets_graphics(vk, true, false, true);
+   else if (s == "sets-cache" || s == "sets-cache-reverse")
+      sets_cache(vk, s == "sets-cache-reverse");
+   else if (s == "library-device" || s == "library-host")
+      library_oom(vk, s == "library-host");
+   else if (s == "prefetch")
+      prefetch(vk);
    else if (s == "sets-limit")
       sets_limit(vk);
    else

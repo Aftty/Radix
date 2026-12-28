@@ -287,10 +287,11 @@ struct Vk {
    {
       VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
                                       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
-                                      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 16}};
+                                      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 16},
+                                      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 16}};
       VkDescriptorPoolCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
       ci.maxSets = 32;
-      ci.poolSizeCount = 3;
+      ci.poolSizeCount = 4;
       ci.pPoolSizes = sizes;
       VkDescriptorPool p;
       OK(fn<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(dev, &ci, nullptr, &p));
@@ -417,11 +418,15 @@ struct Vk {
       if (g.library) {
          rc.pNext = &lib;
          ci.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
-         if (g.library == VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT) {
+         if ((g.library & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT) &&
+             !(g.library & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT)) {
             ci.stageCount = 1;
             ci.pStages = &st[1];
          } else {
-            ci.stageCount = g.library & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT ? 1 : 0;
+            if (!(g.library & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT))
+               ci.stageCount = 0;
+            else if (!(g.library & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT))
+               ci.stageCount = 1;
          }
       }
       VkPipeline p;

@@ -23,6 +23,8 @@ SHIM = 'src/freedreno/drm-shim/libfreedreno_noop_drm_shim.so'
 DUMP = 'src/freedreno/decode/cffdump'
 SHADERS = [('full.vert', 'full.vert', ()), ('color.frag', 'color.frag', ()),
            ('empty.comp', 'empty.comp', ()), ('mrt.frag', 'mrt.frag', ()),
+           ('prefetch.comp', 'prefetch.comp', ()),
+           ('sets023.comp', 'sets.comp', ('A=0', 'B=2', 'C=3')),
            ('sets012.comp', 'sets.comp', ('A=0', 'B=1', 'C=2')),
            ('sets039.comp', 'sets.comp', ('A=0', 'B=3', 'C=9', 'D=4')),
            ('sets1.vert', 'sets.vert', ('B=1',)), ('sets9.vert', 'sets.vert', ('B=9',)),
@@ -63,11 +65,18 @@ class Draw(dict):
 
 def parse(text):
     regs, packets, bases, code, draws, draw = {}, [], set(), [], [], None
+    bindless = False
     for line in text.splitlines():
         opcode = re.match(r'\s+opcode: (CP_\w+)', line)
         reg = re.match(r'\s+([A-Z][A-Z0-9_]+(?:\[\w+\])?(?:[.]\w+)?): (.*)', line)
         count = re.match(r'\s+\{ NUM_INDICES = (\w+) \}|\s+\{ NGROUPS_X = (\w+) \}', line)
+        if 'STATE_SRC = SS6_BINDLESS' in line:
+            bindless = True
+        elif bindless and (src := re.search(r'EXT_SRC_ADDR = (\w+)', line)):
+            packets.append(f'bindless-{int(src[1], 0):x}')
+            bindless = False
         if opcode:
+            bindless = False
             packets.append(opcode[1])
             draw = opcode[1] if opcode[1].startswith(('CP_DRAW_', 'CP_EXEC_CS')) else None
             if draw and draw != 'CP_DRAW_INDX_OFFSET' and draw != 'CP_EXEC_CS':
@@ -165,11 +174,30 @@ def sets(run, chip):
     check(reserved not in a and reserved in b, f'{chip}: dynamic descriptors')
     check(dispatches[0].bases == {0, 1, 2}, f'{chip}: shader sets {dispatches[0].bases}')
     check(dispatches[1].bases == {0, 1, 2, reserved}, f'{chip}: shader sets {dispatches[1].bases}')
-    for mode in ('graphics', 'library', 'independent'):
+    for mode in ('cache', 'cache-reverse'):
+        dispatches = [d for d in run('sets-' + mode, chip)[0] if 'CP_EXEC_CS' in d.packets]
+        check([d.count for d in dispatches] == ([1, 2] if mode == 'cache' else [2, 1]),
+              f'{chip} {mode}: missing dispatch')
+        for d in dispatches:
+            expected = {0, 1, 2} if d.count == 1 else {0, 2, 3}
+            bound = slots(d, 'CS')
+            check(d.bases == expected and expected <= bound.keys(),
+                  f'{chip} {mode}: shader {d.bases}, bound {bound}, expected {expected}')
+    for mode in ('graphics', 'library', 'independent', 'combined'):
         draw = app_draws(run('sets-' + mode, chip)[0])[3]
         s = slots(draw, 'GFX')
-        check(s[0] > s[1], f'{chip} {mode}: slots {s}')
+        check(0 in s and 1 in s and s[0] > s[1], f'{chip} {mode}: slots {s}')
         check(draw.bases == {0, 1}, f'{chip} {mode}: shader sets {draw.bases}')
+
+
+def pipeline(run, chip):
+    for kind in ('host', 'device'):
+        run('library-' + kind, chip, dump=False)
+    dispatches = [d for d in run('prefetch', chip)[0] if 'CP_EXEC_CS' in d.packets]
+    check(len(dispatches) == 1, f'{chip}: no dynamic dispatch')
+    preloads = [p for p in dispatches[0].packets if p.startswith('bindless-')]
+    expected = ['bindless-40000000', 'bindless-40000010'] if chip == 'A630' else []
+    check(preloads == expected, f'{chip}: dynamic UBO and SSBO preloads {preloads}')
 
 
 def wrap(run, chip):
@@ -253,7 +281,7 @@ def reclaim(run, chip):
     check(on['failures'] >= 3, f'{chip}: no allocation failed')
 
 
-CHECKS = [blend, indirect, mrt, lrz, memory, sets, wrap, reclaim]
+CHECKS = [blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]
 
 
 def main(mesa, out):
