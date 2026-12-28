@@ -46,15 +46,14 @@ def verify_layout(data):
     check(all(marker in data for marker in markers), "Android layout policy missing")
 
 
-def verify(work, library):
-    names = verify_patches(work)
+def verify_library(library):
     version = (ROOT / 'VERSION').read_text().strip()
     data = library.read_bytes()
     verify_elf(data)
     pins = json.loads((ROOT / "upstream.json").read_text())
-    check(("git-" + pins["mesa"][:10]).encode() in data, "Wrong Mesa revision")
+    info = f"Mesa {pins['version']} (git-{pins['mesa'][:10]}) / Radix {version}\0"
+    check(info.encode() in data, "Driver version mismatch")
     check(b"Adreno (TM) 840" in data and b"TU_A840_SYSMEM_FAST" in data, "A840 support missing")
-    check((' / Radix ' + version).encode() in data, "Driver version mismatch")
     verify_layout(data)
     check(all(opt in data for opt in (b'TU_CS_RECLAIM', b'TU_SSBO_OFFSET_WRAP',
                                      b'TU_A840_BATCH_BINDINGS')),
@@ -77,6 +76,12 @@ def verify(work, library):
     symbols = set(re.findall(r"Name: (\S+)", versions.split(".gnu.version_r", 1)[-1]))
     check("LIBC_R" in symbols and symbols <= {"LIBC", "LIBC_N", "LIBC_O", "LIBC_P", "LIBC_Q", "LIBC_R"},
           f"Review minApi for {symbols}")
+    return data
+
+
+def verify(work, library):
+    names = verify_patches(work)
+    data = verify_library(library)
     print(f"{len(names)} Radix patches, 16 KiB load alignment, {LIB} sha256={hashlib.sha256(data).hexdigest()}")
     return data
 

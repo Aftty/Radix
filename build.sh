@@ -18,3 +18,4 @@ python3 tests/test_driver.py "$work/mesa"
 python3 scripts/android.py "$work"
 python3 scripts/package.py "$work" "$work/out" dist
 python3 tests/check_zip.py
+python3 tests/check_zip_rejections.py

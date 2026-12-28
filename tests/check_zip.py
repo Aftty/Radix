@@ -5,10 +5,12 @@ import hashlib
 import json
 import sys
 import zipfile
+from tempfile import TemporaryDirectory
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
-from scripts.package import LIB, check, verify_elf, verify_layout
+from scripts.package import LIB, check, verify_library
+from scripts.prepare import read_series
 
 
 def verify_zip(target=None):
@@ -23,24 +25,26 @@ def verify_zip(target=None):
             content = archive.read(member)
             for extension in (b'VK_EXT_descriptor_heap', b'VK_KHR_shader_untyped_pointers'):
                 check(extension not in content, f'Unexpected extension string in {member}: {extension!r}')
-        data = archive.read(LIB)
-        verify_elf(data)
-        verify_layout(data)
-        check(b'TU_A840_BATCH_BINDINGS' in data, 'Missing A840 batching control')
+        with TemporaryDirectory() as tmp:
+            library = Path(tmp) / LIB
+            library.write_bytes(archive.read(LIB))
+            verify_library(library)
         meta = json.loads(archive.read('meta.json'))
         build = json.loads(archive.read('BUILD.txt'))
         check(build['version'] == meta['driverVersion'] == version and
-              meta['name'] == 'Radix v' + version and (' / Radix ' + version).encode() in data,
+              meta['name'] == 'Radix v' + version,
               'Inconsistent driverInfo, build or loader version')
         check(meta['packageVersion'] == '8', 'Unexpected loader package revision')
         check(meta['libraryName'] == LIB and meta['minApi'] == pins['api'] == 30 and
               build['upstream'] == pins, 'Unexpected build or ABI')
+        check(list(build['patches']) == read_series(root / 'patches'), 'Wrong patch order')
         check(build['patches'] == {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                    for p in (root / 'patches').glob('*.patch')}, 'Wrong patches')
         for name in ['NOTICE', 'CREDITS.txt']:
             check(archive.read(name) == (root / name).read_bytes(), name)
+        check(archive.read('LICENSE-GPL-3.0.txt') == (root / 'LICENSE').read_bytes(), 'GPL text')
         for name in ['NOTICE-mesa.txt', 'NDK-NOTICE', 'NDK-NOTICE.toolchain',
-                     'LICENSE-mesa-license.rst', 'LICENSE-expat-COPYING', 'LICENSE-GPL-3.0.txt']:
+                     'LICENSE-mesa-license.rst', 'LICENSE-expat-COPYING', 'LICENSE-expat-LICENSE.build']:
             check(archive.read(name), name)
         for name in ['DD-Turnip', 'Droid-Deck']:
             check(name in meta['description'], name)
