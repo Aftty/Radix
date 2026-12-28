@@ -104,8 +104,11 @@ struct Vk {
 
       VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
       f13.dynamicRendering = f13.synchronization2 = f13.maintenance4 = VK_TRUE;
+      VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3 =
+         {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT, &f13};
+      eds3.extendedDynamicState3ColorWriteMask = VK_TRUE;
       VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl =
-         {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, &f13, VK_TRUE};
+         {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, &eds3, VK_TRUE};
       VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &gpl};
       f2.features.robustBufferAccess = VK_FALSE;
       f2.features.multiDrawIndirect = VK_TRUE;
@@ -116,8 +119,9 @@ struct Vk {
       VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
       dci.queueCreateInfoCount = 1;
       dci.pQueueCreateInfos = &q;
-      const char *ext[] = {"VK_KHR_pipeline_library", "VK_EXT_graphics_pipeline_library"};
-      dci.enabledExtensionCount = 2;
+      const char *ext[] = {"VK_KHR_pipeline_library", "VK_EXT_graphics_pipeline_library",
+                           "VK_EXT_extended_dynamic_state3"};
+      dci.enabledExtensionCount = 3;
       dci.ppEnabledExtensionNames = ext;
       OK(fn<PFN_vkCreateDevice>("vkCreateDevice")(phys, &dci, nullptr, &dev));
       fn<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(dev, 0, 0, &queue);
@@ -218,20 +222,31 @@ struct Vk {
    void rendering(VkCommandBuffer c, VkImageView color, VkImageView depth,
                   VkRenderingFlags flags = 0) const
    {
+      rendering(c, std::vector<VkImageView>(color ? 1 : 0, color), depth, flags);
+   }
+   // Clears if `size` is 0 or positive, loads and renders to -size otherwise.
+   void rendering(VkCommandBuffer c, const std::vector<VkImageView> &colors, VkImageView depth,
+                  VkRenderingFlags flags = 0, int size = 256, bool stencil = false) const
+   {
       VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-      ca.imageView = color;
       ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-      ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+      ca.loadOp = size < 0 ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
       ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
       VkRenderingAttachmentInfo da = ca;
       da.imageView = depth;
+      da.clearValue.depthStencil.depth = 1;
+      std::vector<VkRenderingAttachmentInfo> cas(colors.size(), ca);
+      for (size_t i = 0; i < colors.size(); i++)
+         cas[i].imageView = colors[i];
       VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
       ri.flags = flags;
-      ri.renderArea = {{0, 0}, {256, 256}};
+      const uint32_t extent = abs(size);
+      ri.renderArea = {{0, 0}, {extent, extent}};
       ri.layerCount = 1;
-      ri.colorAttachmentCount = color ? 1 : 0;
-      ri.pColorAttachments = &ca;
+      ri.colorAttachmentCount = cas.size();
+      ri.pColorAttachments = cas.data();
       ri.pDepthAttachment = depth ? &da : nullptr;
+      ri.pStencilAttachment = stencil ? &da : nullptr;
       fn<PFN_vkCmdBeginRendering>("vkCmdBeginRendering")(c, &ri);
    }
    void end_rendering(VkCommandBuffer c) const
@@ -306,6 +321,8 @@ struct Vk {
       VkFormat color = VK_FORMAT_UNDEFINED, depth = VK_FORMAT_UNDEFINED;
       bool blend_constants_dynamic = true;
       bool blend = false;
+      uint32_t targets = 1;
+      bool mask_dynamic = false;
       VkCompareOp compare = VK_COMPARE_OP_LESS;
       bool depth_write = true, stencil = false;
       VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -363,17 +380,23 @@ struct Vk {
       ba.srcColorBlendFactor = VK_BLEND_FACTOR_CONSTANT_COLOR;
       ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
       VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-      cb.attachmentCount = 1;
-      cb.pAttachments = &ba;
+      std::vector<VkPipelineColorBlendAttachmentState> bas(g.targets, ba);
+      cb.attachmentCount = g.targets;
+      cb.pAttachments = bas.data();
       for (float &c : cb.blendConstants)
          c = 0.125f;
-      VkDynamicState dyn = VK_DYNAMIC_STATE_BLEND_CONSTANTS;
+      std::vector<VkDynamicState> dyn;
+      if (g.blend_constants_dynamic)
+         dyn.push_back(VK_DYNAMIC_STATE_BLEND_CONSTANTS);
+      if (g.mask_dynamic)
+         dyn.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
       VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-      dy.dynamicStateCount = 1;
-      dy.pDynamicStates = &dyn;
+      dy.dynamicStateCount = dyn.size();
+      dy.pDynamicStates = dyn.data();
       VkPipelineRenderingCreateInfo rc = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-      rc.colorAttachmentCount = g.color ? 1 : 0;
-      rc.pColorAttachmentFormats = &g.color;
+      std::vector<VkFormat> formats(g.targets, g.color);
+      rc.colorAttachmentCount = g.color ? g.targets : 0;
+      rc.pColorAttachmentFormats = formats.data();
       rc.depthAttachmentFormat = g.depth;
       if (g.stencil)
          rc.stencilAttachmentFormat = g.depth;
@@ -387,7 +410,7 @@ struct Vk {
       ci.pMultisampleState = &ms;
       ci.pDepthStencilState = g.depth ? &ds : nullptr;
       ci.pColorBlendState = g.color ? &cb : nullptr;
-      ci.pDynamicState = g.blend_constants_dynamic ? &dy : nullptr;
+      ci.pDynamicState = &dy;
       ci.layout = g.layout ? g.layout : layout({});
       VkGraphicsPipelineLibraryCreateInfoEXT lib =
          {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT, nullptr, g.library};

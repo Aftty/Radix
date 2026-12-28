@@ -164,6 +164,94 @@ static void sets_compute(Vk &vk)
    vk.submit({c});
 }
 
+// Slot 0 without an image, a static mask, then dynamic masks for each slot.
+static void mrt(Vk &vk)
+{
+   VkImageView view = vk.image(COLOR, COLOR_USE, VK_IMAGE_ASPECT_COLOR_BIT);
+   VkImageView depth = vk.image(DEPTH, DEPTH_USE, VK_IMAGE_ASPECT_DEPTH_BIT);
+   Vk::Gfx g;
+   g.fs = "mrt.frag";
+   g.color = COLOR;
+   g.depth = DEPTH;
+   g.targets = 2;
+   VkPipeline fixed = vk.graphics(g);
+   g.mask_dynamic = true;
+   VkPipeline dynamic = vk.graphics(g);
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   vk.rendering(c, {VK_NULL_HANDLE, view}, depth);
+   vk.bind(c, fixed);
+   vk.draw(c, 3);
+   vk.end_rendering(c);
+   vk.rendering(c, {view, vk.image(COLOR, COLOR_USE, VK_IMAGE_ASPECT_COLOR_BIT)}, depth);
+   vk.bind(c, dynamic);
+   const VkColorComponentFlags masks[2][2] = {{0x1, 0x6}, {0x0, 0xf}};
+   for (int i = 0; i < 2; i++) {
+      vk.fn<PFN_vkCmdSetColorWriteMaskEXT>("vkCmdSetColorWriteMaskEXT")(c, 0, 2, masks[i]);
+      vk.draw(c, 6 + 3 * i);
+   }
+   vk.end_rendering(c);
+   vk.end(c);
+   vk.submit({c});
+}
+
+// Consecutive passes on one large depth image: clear and write, load and
+// reverse the comparison, clear again.
+static void lrz(Vk &vk, bool stencil)
+{
+   const VkFormat format = stencil ? VK_FORMAT_D24_UNORM_S8_UINT : DEPTH;
+   const VkImageAspectFlags aspect =
+      VK_IMAGE_ASPECT_DEPTH_BIT | (stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+   VkImageView depth = vk.image(format, DEPTH_USE, aspect, 4096, 4096);
+   Vk::Gfx g;
+   g.depth = format;
+   g.stencil = stencil;
+   VkPipeline less = vk.graphics(g);
+   g.compare = VK_COMPARE_OP_GREATER;
+   VkPipeline greater = vk.graphics(g);
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   const VkPipeline p[] = {less, greater, less};
+   for (int i = 0; i < 3; i++) {
+      vk.rendering(c, std::vector<VkImageView>(), depth, 0, i == 1 ? -4096 : 4096, stencil);
+      vk.bind(c, p[i]);
+      vk.draw(c, 3 + 3 * i);
+      vk.end_rendering(c);
+   }
+   vk.end(c);
+   vk.submit({c});
+}
+
+static void memory_types(Vk &vk)
+{
+   printf("heaps %u\n", vk.mem.memoryHeapCount);
+   VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+   ci.size = 4096;
+   ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+   VkBuffer b;
+   OK(vk.fn<PFN_vkCreateBuffer>("vkCreateBuffer")(vk.dev, &ci, nullptr, &b));
+   VkMemoryRequirements req;
+   vk.fn<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(vk.dev, b, &req);
+   for (uint32_t i = 0; i < vk.mem.memoryTypeCount; i++) {
+      const VkMemoryPropertyFlags f = vk.mem.memoryTypes[i].propertyFlags;
+      VkResult mapped = VK_ERROR_MEMORY_MAP_FAILED;
+      const bool allowed = req.memoryTypeBits & (1u << i);
+      if (allowed) {
+         VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, i};
+         VkDeviceMemory m;
+         OK(vk.fn<PFN_vkAllocateMemory>("vkAllocateMemory")(vk.dev, &ai, nullptr, &m));
+         void *ptr;
+         if (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+            mapped = vk.fn<PFN_vkMapMemory>("vkMapMemory")(vk.dev, m, 0, VK_WHOLE_SIZE, 0, &ptr);
+            if (mapped == VK_SUCCESS)
+               memset(ptr, 1, req.size);
+         }
+         vk.fn<PFN_vkFreeMemory>("vkFreeMemory")(vk.dev, m, nullptr);
+      }
+      printf("type %u flags %u allowed %d mapped %d\n", i, f, allowed, mapped == VK_SUCCESS);
+   }
+}
+
 static void compute_shader(Vk &vk, const std::string &name)
 {
    Sets s(vk);
@@ -366,6 +454,12 @@ int main(int argc, char **argv)
       sets_compute(vk);
    else if (s == "reclaim")
       reclaim(vk);
+   else if (s == "mrt")
+      mrt(vk);
+   else if (s == "lrz" || s == "lrz-stencil")
+      lrz(vk, s != "lrz");
+   else if (s == "memory")
+      memory_types(vk);
    else if (s.rfind("wrap", 0) == 0)
       compute_shader(vk, s);
    else if (s == "sets-graphics")

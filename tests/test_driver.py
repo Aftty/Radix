@@ -22,7 +22,7 @@ LIBRARY = 'src/freedreno/vulkan/libvulkan_freedreno.so'
 SHIM = 'src/freedreno/drm-shim/libfreedreno_noop_drm_shim.so'
 DUMP = 'src/freedreno/decode/cffdump'
 SHADERS = [('full.vert', 'full.vert', ()), ('color.frag', 'color.frag', ()),
-           ('empty.comp', 'empty.comp', ()),
+           ('empty.comp', 'empty.comp', ()), ('mrt.frag', 'mrt.frag', ()),
            ('sets012.comp', 'sets.comp', ('A=0', 'B=1', 'C=2')),
            ('sets039.comp', 'sets.comp', ('A=0', 'B=3', 'C=9', 'D=4')),
            ('sets1.vert', 'sets.vert', ('B=1',)), ('sets9.vert', 'sets.vert', ('B=9',)),
@@ -73,6 +73,8 @@ def parse(text):
             if draw and draw != 'CP_DRAW_INDX_OFFSET' and draw != 'CP_EXEC_CS':
                 draws.append(Draw(regs, 0, packets, bases, code))
                 packets, bases, code, draw = [], set(), [], None
+        elif event := re.match(r'\s+event (\w+)', line):
+            packets.append(event[1])
         elif count and draw:
             draws.append(Draw(regs, int(count[1] or count[2], 0), packets, bases, code))
             packets, bases, code, draw = [], set(), [], None
@@ -191,6 +193,51 @@ def wrap(run, chip):
     check(len(masks[1]) > len(masks[0]), f'{chip}: no mask for a dynamic index {on}')
 
 
+def mrt(run, chip):
+    draws = app_draws(run('mrt', chip)[0])
+    enable = [[int(re.search(r'COMPONENT_ENABLE = (\w+)', draws[n][f'RB_MRT[{i}].CONTROL'])[1], 0)
+               for i in ('0', '0x1')] for n in (3, 6, 9)]
+    check(enable[0][1] == 0xf and enable[1:] == [[1, 6], [0, 0xf]], f'{chip}: write masks {enable}')
+    empty = draws[3]['RB_MRT[0].BUF_INFO']
+    check('COLOR_FORMAT = 0 ' in empty and 'LOSSLESS' not in empty, f'{chip}: unused slot {empty}')
+    # LRZ must not be written where some channels keep the old colour.
+    check('| LRZ_WRITE' not in draws[6]['GRAS_LRZ_CNTL'], f'{chip}: LRZ write with a partial mask')
+
+
+def lrz(run, chip):
+    if chip.startswith('A6'):
+        return    # No direction tracking by the GPU.
+    for name in ('lrz', 'lrz-stencil'):
+        stream = run(name, chip)[0]
+        order = [i for i, d in enumerate(stream) if d.count in (3, 6, 9)]
+        check(len(order) == 3, f'{chip}: draws')
+        before = [[p for d in stream[a + 1:b + 1] for p in d.packets]
+                  for a, b in zip([-1] + order, order)]
+        control = [stream[i]['GRAS_LRZ_CNTL'] for i in order]
+        for i in (0, 2):
+            check('LRZ_CLEAR' in before[i], f'{chip} {name}: pass {i} has no fast clear')
+        for i in (1, 2):
+            check(any(e in before[i] for e in ('LRZ_CACHE_FLUSH', 'LRZ_FLUSH')),
+                  f'{chip} {name}: no LRZ flush before pass {i} {before[i]}')
+        check('DIR = LRZ_DIR_LE' in control[0] and 'DIR = LRZ_DIR_GE' in control[1]
+              and 'DIR_WRITE' in control[1], f'{chip} {name}: direction {control}')
+        check('DISABLE_ON_WRONG_DIR' in stream[order[1]].get('GRAS_LRZ_CNTL2', '') + control[1],
+              f'{chip} {name}: a reversed comparison keeps LRZ')
+        check(('| LRZ_WRITE' in control[0]) == (name == 'lrz'), f'{chip} {name}: LRZ write {control[0]}')
+
+
+def memory(run, chip):
+    for option in ('false', 'true'):
+        out = run('memory', chip, dump=False, tu_expose_device_local_only_memory_type=option)[1]
+        check('heaps 1\n' in out, f'{chip}: more than one heap for the same memory')
+        types = [tuple(map(int, t)) for t in re.findall(r'type \d+ flags (\d+) allowed (\d) mapped (\d)', out)]
+        for flags, allowed, mapped in types:
+            check(flags & 1, f'{chip}: type without device-local flag')
+            check(not allowed or mapped == (flags >> 1 & 1), f'{chip}: mapping differs from flags {flags}')
+            check(allowed == (not flags & 16), f'{chip}: lazy type for a buffer')
+        check(any(t[:2] == (1, 1) for t in types) == (option == 'true'), f'{chip}: device-local type {types}')
+
+
 def reclaim(run, chip):
     # Autotune waits for fences that only a GPU writes, so its pool would grow.
     def measure(**env):
@@ -206,7 +253,7 @@ def reclaim(run, chip):
     check(on['failures'] >= 3, f'{chip}: no allocation failed')
 
 
-CHECKS = [blend, indirect, sets, wrap, reclaim]
+CHECKS = [blend, indirect, mrt, lrz, memory, sets, wrap, reclaim]
 
 
 def main(mesa, out):
