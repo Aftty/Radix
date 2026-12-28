@@ -18,6 +18,10 @@ import tempfile
 HERE = Path(__file__).with_name('driver')
 CHIPS = {'A840': 'ffff44050A31', 'A840 2-slice': 'ffff44050A21',
          'A830': '44050001', 'A740': '43050a01', 'A630': '6030001'}
+# Device creation and a color/depth/color sequence for the remaining IDs.
+EXTRA = {'A810': '44010000', 'A812': '44010200', 'A825': '44030000',
+         'A829 A00': '44030a00', 'A829 A20': '44030a20', 'A829 fuse': 'ffff44030a00',
+         'A830 rev0': '44050000', 'A831': '44050100'}
 LIBRARY = 'src/freedreno/vulkan/libvulkan_freedreno.so'
 SHIM = 'src/freedreno/drm-shim/libfreedreno_noop_drm_shim.so'
 DUMP = 'src/freedreno/decode/cffdump'
@@ -111,7 +115,7 @@ class Runner:
 
     def __call__(self, scenario, chip, dump=True, **env):
         with tempfile.TemporaryDirectory(dir=self.tmp) as out:
-            env = dict(os.environ, FD_CHIP_ID=CHIPS[chip], MESA_SHADER_CACHE_DISABLE='true',
+            env = dict(os.environ, FD_CHIP_ID=(CHIPS | EXTRA)[chip], MESA_SHADER_CACHE_DISABLE='true',
                        FD_RD_DUMP='enable' if dump else '', FD_RD_DUMP_PATH=out, LD_PRELOAD=str(self.build / SHIM), **env)
             run = subprocess.run([self.exe, self.build / LIBRARY, self.spv, scenario],
                                  env=env, capture_output=True, text=True)
@@ -162,8 +166,9 @@ def sets(run, chip):
         return {i: a for i in range(8)
                 if (a := address(draw.get(f'SP_{stage}_BINDLESS_BASE[{hex(i) if i else 0}].DESCRIPTOR', '')))}
 
-    run('sets-limit', chip)
     reserved = 4 if chip.startswith('A6') else 7
+    limits = run('sets-limit', chip, dump=False)[1]
+    check(f'maxBoundDescriptorSets {reserved}\n' in limits, f'{chip}: changed public limit')
     dispatches = [d for d in run('sets-compute', chip)[0] if 'CP_EXEC_CS' in d.packets]
     check([d.count for d in dispatches] == [1, 2, 3], f'{chip}: dispatches')
     a, b, c = (slots(d, 'CS') for d in dispatches)
@@ -289,6 +294,12 @@ def main(mesa, out):
     with tempfile.TemporaryDirectory() as tmp:
         run = Runner(out, Path(tmp))
         run.compile(mesa)
+        for chip in EXTRA:
+            draws = app_draws(run('blend-depth', chip)[0])
+            check(set(draws) == {3, 6, 9}, f'{chip}: incomplete draw sequence')
+            reg = next(k for k in draws[9] if k.startswith('RB_BLEND_CONSTANT_RED'))
+            check(float(draws[9][reg]) == 0.25, f'{chip}: lost blend constant')
+        print('Device creation and color/depth/color commands passed on', ', '.join(EXTRA))
         for test in CHECKS:
             for chip in CHIPS:
                 test(run, chip)

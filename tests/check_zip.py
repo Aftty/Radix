@@ -19,6 +19,10 @@ def verify_zip():
         names = archive.namelist()
         check(len(names) == len(set(names)) and archive.testzip() is None, 'Damaged ZIP')
         check([n for n in names if n.endswith('.so')] == [LIB], 'Expected one driver')
+        for member in names:
+            content = archive.read(member)
+            for extension in (b'VK_EXT_descriptor_heap', b'VK_KHR_shader_untyped_pointers'):
+                check(extension not in content, f'Unexpected extension string in {member}: {extension!r}')
         data = archive.read(LIB)
         verify_elf(data)
         verify_layout(data)

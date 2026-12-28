@@ -100,6 +100,15 @@ struct Vk {
       uint32_t n = 1;
       OK(fn<PFN_vkEnumeratePhysicalDevices>("vkEnumeratePhysicalDevices")(instance, &n, &phys));
       CHECK(n == 1);
+      auto enumerate = fn<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties");
+      OK(enumerate(phys, nullptr, &n, nullptr));
+      std::vector<VkExtensionProperties> extensions(n);
+      OK(enumerate(phys, nullptr, &n, extensions.data()));
+      for (const auto &e : extensions) {
+         CHECK(e.extensionName[0] != 0);
+         CHECK(strcmp(e.extensionName, "VK_EXT_descriptor_heap") != 0);
+         CHECK(strcmp(e.extensionName, "VK_KHR_shader_untyped_pointers") != 0);
+      }
       fn<PFN_vkGetPhysicalDeviceMemoryProperties>("vkGetPhysicalDeviceMemoryProperties")(phys, &mem);
 
       VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
