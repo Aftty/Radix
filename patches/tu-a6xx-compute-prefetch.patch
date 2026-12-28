@@ -1,0 +1,19 @@
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -5303,6 +5303,15 @@ tu_compute_pipeline_create(VkDevice device,
+       pipeline->local_size[i] = v->local_size[i];
+ 
+    if (CHIP == A6XX) {
++      /* Match the byte offsets used by CmdBindDescriptorSets, including
++       * dynamic descriptors in earlier sets unused by this shader.
++       */
++      unsigned offset = 0;
++      for (unsigned i = 0; i < layout->num_sets; i++) {
++         pipeline->base.program.dynamic_descriptor_offsets[i] = offset;
++         if (layout->set[i].layout)
++            offset += layout->set[i].layout->dynamic_offset_size;
++      }
+       tu6_emit_load_state(dev, &pipeline->base, layout);
+    }
+ 

@@ -215,5 +215,12 @@
       "android"
     ],
     "summary": "Stop before recording any graphics library after CS allocation failure and release failed pipeline objects"
+  },
+  {
+    "file": "tu-a6xx-compute-prefetch.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Address each dynamic compute set at its byte offset in A6xx descriptor preloads"
   }
 ]
