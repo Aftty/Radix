@@ -19,6 +19,8 @@ def render(mesa):
     gralloc = (mesa / 'src/util/u_gralloc/u_gralloc.c').read_text()
     fallback = (mesa / 'src/util/u_gralloc/u_gralloc_fallback.c').read_text()
 
+    internal = (mesa / 'src/util/u_gralloc/u_gralloc_internal.c').read_text()
+
     def function(src, name):
         start = src.index('\n' + name + '(')
         return src[start:src.index('\n}', start)+2]
@@ -43,7 +45,12 @@ def render(mesa):
         'REQUEST': 'static int' + function(request, 'radix_allocate'),
         'FORMAT_MAP': '\n'.join(cases),
         'RADIX_LAYOUT': body,
+        'MODIFIER_LOGIC': between(image, '   /* Layout computation begins here */',
+                                  '   /* R8G8 images have a special tiled layout'),
+        'FDL_INIT': between(image, '      struct fdl_explicit_layout plane_layout;',
+                            '      if (TU_DEBUG(LAYOUT))'),
         'MESA_FALLBACK': between(fallback, '   uint32_t gmsm =', '#endif'),
+        'HAL_FOURCC': 'static int' + function(internal, 'get_fourcc_from_hal_format'),
         'GRALLOC': 'static int' + function(gralloc, 'u_gralloc_get_buffer_basic_info'),
         'ANDROID': 'static VkResult' + function(android, 'vk_gralloc_to_drm_explicit_layout'),
         'ANB': between(image, '      result = tu_radix_android_layout(device, image,', '\n   } else'),

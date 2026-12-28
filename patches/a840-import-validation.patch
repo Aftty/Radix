@@ -1,0 +1,294 @@
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -942,11 +942,11 @@ radix_find_hal(struct dl_phdr_info *info, size_t, void *data)
+ }
+ 
+ static const radix_mapper *
+-radix_load_mapper()
++radix_load_mapper(void *&lib)
+ {
+    using load_fn = int32_t (*)(const radix_mapper **);
+    auto load = reinterpret_cast<load_fn>(dlsym(RTLD_DEFAULT, "AIMapper_loadIMapper"));
+-   void *lib = nullptr;
++   lib = nullptr;
+    if (!load) {
+       char path[PATH_MAX];
+       if (!dl_iterate_phdr(radix_find_hal, path))
+@@ -959,9 +959,7 @@ radix_load_mapper()
+    const radix_mapper *api = nullptr;
+    if (load && !load(&api) && api && api->version == 5 &&
+        api->import_buffer && api->free_buffer && api->get)
+-      return api; /* Hold the HAL reference for the lifetime of the ICD. */
+-   if (lib)
+-      dlclose(lib);
++      return api;
+    return nullptr;
+ }
+ 
+@@ -1030,8 +1028,9 @@ radix_query(const radix_mapper *api, buffer_handle_t h, radix_buffer &m)
+    if (!r.scalar(api, h, 7, m.fourcc) || !r.scalar(api, h, 10, m.size) ||
+        !r.scalar(api, h, 5, layers) || !r.scalar(api, h, 11, secure) ||
+        !r.query(api, h, 12)) {
+-      return m.modifier == DRM_FORMAT_MOD_INVALID ?
+-             radix_status::unavailable : radix_status::conflict;
++      /* A partially decoded descriptor is not evidence for a different
++       * layout. Do not let an incomplete response override protection. */
++      return radix_status::conflict;
+    }
+    const size_t compression_start = r.pos;
+    m.standard = r.name("android.hardware.graphics.common.Compression");
+@@ -1042,14 +1041,21 @@ radix_query(const radix_mapper *api, buffer_handle_t h, radix_buffer &m)
+    m.uncompressed = m.standard && compression == 0;
+ 
+    if (layers != 1 || secure || !m.size || !r.query(api, h, 15) ||
+-       !r.read(planes) || planes != 1 || !r.read(components) || components > 4)
++       !r.read(planes) || planes != 1 || !r.read(components) || !components || components > 4)
+       return radix_status::conflict;
++   uint64_t occupied = 0;
+    for (unsigned i = 0; i < components; i++) {
+       uint64_t type, offset, bits;
+-      if (!r.name() || !r.read(type) || !r.read(offset) || !r.read(bits))
++      if (!r.name() || !r.read(type) || !r.read(offset) || !r.read(bits) ||
++          offset >= 64 || !bits || bits > 64 - offset)
++         return radix_status::conflict;
++      const uint64_t mask = (UINT64_MAX >> (64 - bits)) << offset;
++      if (occupied & mask)
+          return radix_status::conflict;
++      occupied |= mask;
+    }
+-   if (!r.read(m.offset) || !r.read(m.step) || !r.read(m.pitch) ||
++   if (!r.read(m.offset) || !r.read(m.step) || !m.step || m.step > 64 ||
++       (m.step < 64 && (occupied >> m.step)) || !r.read(m.pitch) ||
+        !r.read(m.width) || !r.read(m.height) || !r.read(m.plane_size) ||
+        !r.read(x) || !r.read(y) || x != 1 || y != 1 || r.pos != r.len)
+       return radix_status::conflict;
+@@ -1057,13 +1063,21 @@ radix_query(const radix_mapper *api, buffer_handle_t h, radix_buffer &m)
+ }
+ 
+ static radix_status
+-radix_probe_mapper(const radix_mapper *api, buffer_handle_t handle, radix_buffer &m)
++radix_probe_mapper(buffer_handle_t handle, radix_buffer &m)
+ {
++   /* The HAL can appear after the first swapchain. Scope the NOLOAD
++    * reference to this import, including freeBuffer, with no negative cache. */
++   void *lib;
++   const auto *api = radix_load_mapper(lib);
+    buffer_handle_t imported = nullptr;
+-   if (!api || api->import_buffer(handle, &imported) || !imported)
+-      return radix_status::unavailable;
+-   const auto result = radix_query(api, imported, m);
+-   api->free_buffer(imported);
++   auto result = radix_status::unavailable;
++   if (api && !api->import_buffer(handle, &imported) && imported) {
++      result = radix_query(api, imported, m);
++      if (api->free_buffer(imported))
++         result = radix_status::conflict;
++   }
++   if (lib)
++      dlclose(lib);
+    return result;
+ }
+ 
+@@ -1101,10 +1115,44 @@ radix_rgb(const VkImageCreateInfo *ci, int hal)
+           radix_fourcc(ci->format, hal);
+ }
+ 
++/* msm8998 libgralloc/gralloc_priv.h, ARM64 private_handle_t. Indices
++ * are in the integer payload after the two descriptors. Include padding
++ * before gpuaddr and base_metadata. Never read the private pointer fields.
++ */
++static VkResult
++radix_legacy(const VkImageCreateInfo *ci, const u_gralloc_buffer_handle &in,
++             uint64_t offset, uint64_t &limit, uint64_t &modifier,
++             const char *&source)
++{
++   const auto *h = in.handle;
++   if (h->numFds != 2 || !h->numInts || h->data[2] != 0x676d736d)
++      return VK_SUCCESS;
++   source = "gmsm-8998";
++   if (h->numInts != 21)
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++
++   const int *words = h->data + 2;
++   const uint32_t flags = words[1], size = words[2];
++   const bool ubwc = flags & (1u << 27);
++   /* Secure, protected, secure display and uncompressed tile rendering
++    * cannot be interpreted using the legacy RGB flag alone. */
++   if ((flags & (0x400 | 0x4000 | 0x01000000)) ||
++       (!ubwc && (flags & 0x02000000)) ||
++       !limit || !size || size > limit || words[3] || offset ||
++       words[11] != in.hal_format || words[12] != in.pixel_stride ||
++       words[13] < (int)ci->extent.height || words[13] > 16384 ||
++       words[17] != (int)ci->extent.width || words[18] != (int)ci->extent.height)
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++   limit = size;
++   modifier = ubwc ? DRM_FORMAT_MOD_QCOM_COMPRESSED : DRM_FORMAT_MOD_LINEAR;
++   return VK_SUCCESS;
++}
++
+ static VkResult
+ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+              const u_gralloc_buffer_handle &in, uint64_t &modifier,
+-             VkSubresourceLayout &plane, const char *&source, uint64_t &limit)
++             VkSubresourceLayout &plane, const char *&source, uint64_t &limit,
++             bool &uncompressed)
+ {
+    const auto *handle = in.handle;
+    const uint32_t w = ci->extent.width, h = ci->extent.height;
+@@ -1118,19 +1166,21 @@ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+ 
+    struct stat st;
+-   if (!fstat(handle->data[0], &st) && st.st_size > 0)
++   if (!fstat(handle->data[0], &st)) {
++      if (st.st_size <= 0)
++         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+       limit = st.st_size;
++   }
+    uint64_t candidate = modifier;
+    radix_buffer m{};
+-   bool legacy = false;
+    if (candidate == DRM_FORMAT_MOD_INVALID) {
+       source = "unknown";
+-      static const auto *mapper = radix_load_mapper();
+-      const auto status = radix_probe_mapper(mapper, handle, m);
++      const auto status = radix_probe_mapper(handle, m);
++      if (status != radix_status::unavailable)
++         source = "mapper5";
+       if (status == radix_status::conflict)
+          return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+       if (status == radix_status::valid) {
+-         source = "mapper5";
+          if (m.fourcc != radix_fourcc(ci->format, in.hal_format) ||
+              m.step != cpp * 8 || m.pitch != pitch || m.width < w ||
+              m.width > pitch / cpp || m.height < h || m.height > 16384 ||
+@@ -1146,54 +1196,56 @@ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+          if ((candidate == DRM_FORMAT_MOD_QCOM_COMPRESSED && m.standard) ||
+              (candidate == DRM_FORMAT_MOD_LINEAR && !m.uncompressed))
+             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+-         if (candidate == DRM_FORMAT_MOD_INVALID)
++         /* NONE excludes UBWC but does not distinguish tiled RGB from
++          * LINEAR. Unknown vendor compression cannot be reinterpreted. */
++         if (candidate == DRM_FORMAT_MOD_INVALID && !m.uncompressed)
+             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+-      } else if (handle->numFds == 2 && handle->numInts >= 2 &&
+-                 handle->data[2] == 0x676d736d) {
+-         /* Legacy gmsm only. No allocator contract for [0, HAL, flags]. */
+-         legacy = true;
+-         source = "gmsm";
+-         candidate = handle->data[3] & (1u << 27) ?
+-                     DRM_FORMAT_MOD_QCOM_COMPRESSED : DRM_FORMAT_MOD_LINEAR;
++         uncompressed = m.uncompressed;
++      } else {
++         VkResult result = radix_legacy(ci, in, offset, limit, candidate, source);
++         if (result != VK_SUCCESS)
++            return result;
+       }
+    }
+-   if (offset > UINT32_MAX || (offset & 63))
++   if (offset > UINT32_MAX || (offset & 63) ||
++       (candidate == DRM_FORMAT_MOD_INVALID && offset))
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+ 
+-   /* Bounds above cap the largest pixel slice at 16384 * 16384 * 8.
+-    * FDL includes the explicit offset and prepends UBWC metadata. Check
+-    * its 32-bit slice offsets separately before accepting a layout.
+-    */
++   /* Single-mip, one layer, at most 16384 * 16384 * 8 pixel bytes.
++    * Check one candidate for explicit imports. For an unknown layout
++    * exclude uncompressed tiling as well before inferring LINEAR. */
++   if (m.plane_size && uncompressed)
++      limit = offset + m.plane_size;
+    const fdl_explicit_layout ext = {uint32_t(offset), uint32_t(pitch)};
++   const bool compressed = candidate == DRM_FORMAT_MOD_QCOM_COMPRESSED;
+    fdl_image_params params = {
+       .format = fmt, .nr_samples = 1, .width0 = w, .height0 = h,
+-      .depth0 = 1, .mip_levels = 1, .array_size = 1, .tile_mode = TILE6_LINEAR,
++      .depth0 = 1, .mip_levels = 1, .array_size = 1,
++      .tile_mode = compressed ? TILE6_3 : TILE6_LINEAR,
++      .ubwc = compressed, .force_ubwc = compressed,
+    };
+-   fdl_layout linear{}, tiled{};
+-   if (!fdl6_layout_image(&linear, &phys->dev_info, &params, &ext) ||
+-       linear.size > UINT32_MAX || (limit && linear.size > limit))
++   fdl_layout layout{};
++   if (!fdl6_layout_image(&layout, &phys->dev_info, &params, &ext) ||
++       layout.size > UINT32_MAX || (limit && layout.size > limit) ||
++       (m.plane_size && m.plane_size < layout.slices[0].size0))
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+ 
+-   params.tile_mode = TILE6_3;
+-   params.ubwc = params.force_ubwc = true;
+-   const bool fits = !(offset & 4095) &&
+-      fdl6_layout_image(&tiled, &phys->dev_info, &params, &ext) &&
+-      tiled.ubwc && tiled.ubwc_layer_size && tiled.size <= UINT32_MAX &&
+-      tiled.ubwc_slices[0].offset == offset &&
+-      tiled.slices[0].offset == offset + tiled.ubwc_layer_size &&
+-      (!limit || tiled.size <= limit);
+-   if (candidate == DRM_FORMAT_MOD_INVALID && offset)
+-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+-   if (candidate == DRM_FORMAT_MOD_QCOM_COMPRESSED) {
+-      if (!fits || (legacy && !limit) || ci->tiling == VK_IMAGE_TILING_LINEAR)
++   if (compressed) {
++      if ((offset & 4095) || ci->tiling == VK_IMAGE_TILING_LINEAR ||
++          !layout.ubwc || !layout.ubwc_layer_size ||
++          layout.ubwc_slices[0].offset != offset ||
++          layout.slices[0].offset != offset + layout.ubwc_layer_size)
+          return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+-   } else if (candidate == DRM_FORMAT_MOD_INVALID && limit && !fits && !offset) {
+-      source = "linear-only";
+-      candidate = DRM_FORMAT_MOD_LINEAR;
++   } else if (candidate == DRM_FORMAT_MOD_INVALID && limit) {
++      params.tile_mode = TILE6_3;
++      /* For a single RGB plane UBWC adds metadata to the same tiled
++       * pixel slice. Failure to calculate the slice is not size evidence. */
++      if (fdl6_layout_image(&layout, &phys->dev_info, &params, &ext) &&
++          layout.tile_mode == TILE6_3 && layout.size > limit) {
++         source = "linear-only";
++         candidate = DRM_FORMAT_MOD_LINEAR;
++      }
+    }
+-   if (m.plane_size && m.plane_size < (candidate == DRM_FORMAT_MOD_QCOM_COMPRESSED ?
+-                                       tiled.slices[0].size0 : uint64_t(h) * pitch))
+-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    plane.offset = offset;
+    modifier = candidate;
+    return VK_SUCCESS;
+@@ -1230,9 +1282,9 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
+       return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    const char *source = "platform";
+    uint64_t limit = 0;
+-   if (rgb && drm.drmFormatModifierPlaneCount == 1) {
+-      result = radix_choose(phys, ci, in, mod, planes[0], source, limit);
+-   }
++   bool uncompressed = false;
++   if (rgb)
++      result = radix_choose(phys, ci, in, mod, planes[0], source, limit, uncompressed);
+ 
+    VkImageCreateInfo local = *ci;
+    if (dedicated) {
+@@ -1247,7 +1299,8 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
+    if (rgb) {
+       const auto &layout = image->layout[0];
+       if (result == VK_SUCCESS &&
+-          ((limit && image->total_size > limit) ||
++          ((limit && image->total_size > limit) || image->total_size > UINT32_MAX ||
++           (uncompressed && layout.ubwc) || !layout.base_align ||
+            (planes[0].offset % layout.base_align) ||
+            layout.pitch0 != planes[0].rowPitch ||
+            (layout.ubwc ? layout.ubwc_slices[0].offset : layout.slices[0].offset) !=
+diff --git a/src/util/u_gralloc/u_gralloc.c b/src/util/u_gralloc/u_gralloc.c
+--- a/src/util/u_gralloc/u_gralloc.c
++++ b/src/util/u_gralloc/u_gralloc.c
+@@ -125,6 +125,10 @@ u_gralloc_get_buffer_basic_info(struct u_gralloc *gralloc,
+    if (ret)
+       return ret;
+ 
++   if (hnd->strict_modifier &&
++       info.drm_fourcc != (uint32_t)get_fourcc_from_hal_format(hnd->hal_format))
++      return -EINVAL;
++
+    *out = info;
+ 
+    return 0;

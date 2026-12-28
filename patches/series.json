@@ -138,5 +138,12 @@
       "android"
     ],
     "summary": "Optional custom-loader AHB allocation with TU_A840_UBWC_REQUEST=1, QCOM GPU-only probe and normal retry."
+  },
+  {
+    "file": "a840-import-validation.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Reprobe Mapper 5 on imports, validate FourCC and the msm8998 handle, and distinguish uncompressed tiling from LINEAR."
   }
 ]
