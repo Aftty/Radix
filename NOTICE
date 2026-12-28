@@ -1,15 +1,13 @@
-Radix v1.1.0-dev.3
+Radix v1.1.0-dev.4
 Android ARM64 Vulkan driver for the Radix project by Aftty
-Local integration test based on v1.0.0-r2-credits
 
-This test build uses unmodified Mesa inputs and the local Radix patches
+This build uses unmodified Mesa inputs and the local Radix patches
 listed in patches/series.json. Radix changes are distributed under GNU
 GPL version 3 only, without warranty. The original notices, licenses and
 terms of Mesa, Expat and the toolchain components remain in effect.
 
-Source for this local test
-Radix-v1.1.0-dev.3.bundle contains the Radix changes since
-v1.0.0-r2-credits (7f6d655ff384263b28976ad63bf137b32cbbbaf0).
+Corresponding source
+https://github.com/Aftty/Radix/tree/v1.1.0-dev.4
 Use the pinned Mesa and Expat inputs described in README.md and
 scripts/fetch.sh. Consult LICENSE for the GPL terms.
 
@@ -34,15 +32,15 @@ original source and notices. This revision removes that patch series,
 its imported helper files and the derived build recipe. It ports the
 Radix pipeline and heap work, introduces a new retained shader record
 format, A840 budget sampling and a direct NDK build on upstream Mesa.
-The test driver identifies its revision in Vulkan driverInfo.
+The driver identifies its revision in Vulkan driverInfo.
 The r2 revision adds a Radix A840-only Android import policy with
 Freedreno layout checks. It uses the existing Mesa QCOM UBWC flag
 definition. The candidate native handle prefix is informed by device
 reports for other QTI devices in the Amphora Engine upstream notes.
 https://github.com/amphora-build/amphora-engine/blob/main/docs/UPSTREAM.md
-The dev.3 driver does not rely on the unversioned r2 prefix. Device
+The driver does not rely on the unversioned r2 prefix. Device
 confirmation is pending. The GPU and layout changes and the compatibility
 patches were developed against the pinned Mesa tree, Android sources
 and Vulkan specifications. The v1.0.0 behavior was used for comparison.
-No DD-Turnip patch, script or binary is a build input for dev.3.
+No DD-Turnip patch, script or binary is a build input for this version.
 No endorsement by Mesa, Qualcomm or previous contributors is implied.
