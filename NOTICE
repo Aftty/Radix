@@ -1,17 +1,17 @@
-Radix v1.0.0-r2
+Radix v1.1.0-dev.3
 Android ARM64 Vulkan driver for the Radix project by Aftty
-Android buffer layout test revision dated 2026-12-28
+Local integration test based on v1.0.0-r2-credits
 
 This test build uses unmodified Mesa inputs and the local Radix patches
 listed in patches/series.json. Radix changes are distributed under GNU
 GPL version 3 only, without warranty. The original notices, licenses and
 terms of Mesa, Expat and the toolchain components remain in effect.
 
-Corresponding source distributed alongside this test build
-Radix-v1.0.0-r2-credits-source.tar.xz
-The archive contains the pristine Mesa tree, Expat source and Meson wrap
-patch, all applied patches, tests, build and packaging scripts. Consult
-README.md for the build procedure and LICENSE for the GPL terms.
+Source for this local test
+Radix-v1.1.0-dev.3.bundle contains the Radix changes since
+v1.0.0-r2-credits (7f6d655ff384263b28976ad63bf137b32cbbbaf0).
+Use the pinned Mesa and Expat inputs described in README.md and
+scripts/fetch.sh. Consult LICENSE for the GPL terms.
 
 Inputs
 - Mesa 27.0.0-devel, commit 378259423449d7b45f335ae4c6b4b7d10ba61549
@@ -40,5 +40,9 @@ Freedreno layout checks. It uses the existing Mesa QCOM UBWC flag
 definition. The candidate native handle prefix is informed by device
 reports for other QTI devices in the Amphora Engine upstream notes.
 https://github.com/amphora-build/amphora-engine/blob/main/docs/UPSTREAM.md
-This private prefix is a heuristic. Device confirmation is pending.
+The dev.3 driver does not rely on the unversioned r2 prefix. Device
+confirmation is pending. The GPU and layout changes and the compatibility
+patches were developed against the pinned Mesa tree, Android sources
+and Vulkan specifications. The v1.0.0 behavior was used for comparison.
+No DD-Turnip patch, script or binary is a build input for dev.3.
 No endorsement by Mesa, Qualcomm or previous contributors is implied.

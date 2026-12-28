@@ -1,8 +1,25 @@
-# Radix 1.1 development
+# Radix 1.1.0-dev.3
 
-This branch builds Android ARM64/KGSL test drivers. See the [1.1 handoff](docs/1.1-handoff.md) for the comparison builds, checksums, experimental options and hardware limits. Test A840 imports with dev.1.1 first, then compare with dev.2.1. The published release notes and download links below apply to r2.
+Aftty의 Android ARM64/KGSL 로컬 통합 시험판입니다. [검증 기록](docs/1.1-validation.md)에서 dev.3의 변경점과 복구 절차를 확인할 수 있습니다. [이전 인계 문서](docs/1.1-handoff.md)는 dev.1과 dev.2 계열의 비교 기준입니다. 아래 r2 다운로드와 릴리스 설명은 기존 배포판에 해당합니다.
 
-이 브랜치는 1.1 개발용입니다. [인계 문서](docs/1.1-handoff.md)에 개발 빌드별 차이, 검사 결과, 미검증 항목과 복원 절차가 있습니다. A840 화면은 dev.1.1부터 확인하고 dev.2.1과 비교합니다. 아래 배포 안내와 다운로드는 r2 기준입니다.
+- A840 버퍼 가져오기 판별은 기본 동작입니다. 별도 할당 훅을 쓰는 로더에서만 `TU_A840_UBWC_REQUEST=1`로 압축 할당을 시도합니다. 기본값은 꺼짐입니다.
+- 색상 첨부가 없는 패스 뒤의 블렌드 복원과 빈 세트를 건너뛰는 슬롯 매핑은 기본 동작입니다. 공개 Vulkan 한도는 그대로입니다.
+- 큰 명령 스트림 버퍼의 회수는 기본 켜짐입니다. `TU_CS_RECLAIM=0`으로 끕니다. SSBO의 32비트 바이트 오프셋 순환은 `TU_SSBO_OFFSET_WRAP=1`로 켭니다. 기본값은 꺼짐이며 셰이더 캐시 키가 달라집니다.
+- `TU_A810_SHORT_GMEM_SYSMEM=1`, `TU_A829_SHORT_GMEM_SYSMEM=1`은 해당 칩의 GMEM 용량이 부족할 때만 적용됩니다. `TU_A83X_CP2077_SPLIT=1`은 830·831에서 조건에 맞는 Cyberpunk2077.exe 직접 드로우만 분할합니다. 세 옵션 모두 기본 꺼짐입니다. 845·850은 드라이버에 등록하지 않았습니다.
+
+## dev.3 빌드
+
+Linux x86-64에서 아래 r2 도구 목록에 libdrm, libarchive, libxml2, Lua 5.4 개발 패키지를 추가합니다. Mesa no-op DRM shim으로 호스트 명령을 검사하며 실제 GPU 실행이나 화면 출력은 확인할 수 없습니다. 깨끗한 기준 소스 압축본의 `sources/`만 복사하거나 아래 첫 명령으로 원본을 준비합니다.
+
+```sh
+set -euo pipefail
+test -d sources/mesa || bash scripts/fetch.sh
+export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
+python3 -m unittest discover -s tests
+BUILD_JOBS=4 bash build.sh
+unzip -t dist/Radix-v1.1.0-dev.3-Android.zip
+sha256sum dist/Radix-v1.1.0-dev.3-Android.zip
+```
 
 # Radix v1.0.0-r2 (Credits)
 
