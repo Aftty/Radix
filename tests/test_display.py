@@ -15,21 +15,48 @@ ROOT = Path(__file__).resolve().parents[1]
 def render(mesa):
     image = (mesa / 'src/freedreno/vulkan/tu_image.cc').read_text()
     device = (mesa / 'src/freedreno/vulkan/tu_device.cc').read_text()
-    start = image.index('void\ntu_radix_android_layout(')
-    body = image[start:image.index('\n}', start)+2]
+    android = (mesa / 'src/vulkan/runtime/vk_android.c').read_text()
+    gralloc = (mesa / 'src/util/u_gralloc/u_gralloc.c').read_text()
+    fallback = (mesa / 'src/util/u_gralloc/u_gralloc_fallback.c').read_text()
+
+    def function(src, name):
+        start = src.index('\n' + name + '(')
+        return src[start:src.index('\n}', start)+2]
+
+    def between(src, start, end):
+        a = src.index(start)
+        return src[a:src.index(end, a)]
+
+    body = between(image, 'struct radix_mapper {', '/* Deferred ANB image')
     assert image.count('tu_radix_android_layout(') == 3
     assert device.count('tu_radix_android_layout(') == 1
-    fallback = (mesa / 'src/util/u_gralloc/u_gralloc_fallback.c').read_text()
-    first = fallback.index('   uint32_t gmsm =')
-    legacy = fallback[first:fallback.index('#endif', first)]
+    assert 'lseek(handle->data[0]' not in device + android
+    assert 'img->vk.android_deferred_create_info->pNext =' not in image
     formats = (mesa / 'src/vulkan/util/vk_format.c').read_text()
     cases = []
     for name in re.findall(r'case (VK_FORMAT_\w+):', body):
         fmt = re.search(r'\[' + name + r'\]\s*=\s*(PIPE_FORMAT_\w+)', formats)
         cases.append('   case ' + name + ': return ' + fmt[1] + ';')
-    return (Path(__file__).with_name('display.cc.in').read_text()
-            .replace('// FORMAT_MAP', '\n'.join(cases)).replace('// RADIX_LAYOUT', body)
-            .replace('// MESA_FALLBACK', legacy))
+    # Exercise the actual call statements with a fake Android dispatcher.
+    request = (mesa / 'src/freedreno/vulkan/tu_formats.cc').read_text()
+    fragments = {
+        'REQUEST': 'static int' + function(request, 'radix_allocate'),
+        'FORMAT_MAP': '\n'.join(cases),
+        'RADIX_LAYOUT': body,
+        'MESA_FALLBACK': between(fallback, '   uint32_t gmsm =', '#endif'),
+        'GRALLOC': 'static int' + function(gralloc, 'u_gralloc_get_buffer_basic_info'),
+        'ANDROID': 'static VkResult' + function(android, 'vk_gralloc_to_drm_explicit_layout'),
+        'ANB': between(image, '      result = tu_radix_android_layout(device, image,', '\n   } else'),
+        'ALIAS': between(image, '   VkImageCreateInfo local = *img->vk.android_deferred_create_info;',
+                         '   if (result != VK_SUCCESS)'),
+        'DEDICATED': between(device, '      VkImageCreateInfo local = *mem->image->vk.android_deferred_create_info;',
+                             '      if (result == VK_SUCCESS && mem->image->total_size'),
+    }
+    source = Path(__file__).with_name('display.cc.in').read_text()
+    for key, value in fragments.items():
+        assert '// ' + key in source
+        source = source.replace('// ' + key, value)
+    return source
 
 
 def configure(mesa, host, build):

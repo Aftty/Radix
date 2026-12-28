@@ -1,0 +1,78 @@
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+--- a/src/freedreno/vulkan/tu_formats.cc
++++ b/src/freedreno/vulkan/tu_formats.cc
+@@ -997,3 +997,55 @@ fail:
+ 
+    return result;
+ }
++
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++#include <android/hardware_buffer.h>
++#include "util/u_debug.h"
++#include "util/u_gralloc/u_gralloc.h"
++
++/* AOSP libvulkan adds consumer usage *after* the ICD usage query and
++ * owns allocation. Never inject a private bit into the generic query.
++ * Only a loader owning the final swapchain AHB descriptor can opt in.
++ * The result still goes through normal ANB/AHB import, without hints.
++ */
++static int
++radix_allocate(const AHardwareBuffer_Desc *desc, AHardwareBuffer **out,
++               bool enabled, bool qcom)
++{
++   const uint64_t gpu = AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
++                        AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
++   if (enabled && qcom && desc->width && desc->height && desc->layers == 1 &&
++       desc->format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM &&
++       (desc->usage & AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER) &&
++       !(desc->usage & ~gpu)) {
++      AHardwareBuffer_Desc request = *desc;
++      /* AOSP msm8998/libgralloc/gralloc_priv.h PRIVATE_ALLOC_UBWC.
++       * Caller must have confirmed the allocator contract, not just
++       * support for arbitrary vendor bits in isSupported(). */
++      request.usage |= AHARDWAREBUFFER_USAGE_VENDOR_1;
++      if (AHardwareBuffer_isSupported(&request) &&
++          !AHardwareBuffer_allocate(&request, out))
++         return 0;
++   }
++   return AHardwareBuffer_allocate(desc, out);
++}
++
++extern "C" PUBLIC int radix_allocate_swapchain_ahb(VkPhysicalDevice,
++                                                   const AHardwareBuffer_Desc *,
++                                                   AHardwareBuffer **);
++
++extern "C" PUBLIC int
++radix_allocate_swapchain_ahb(VkPhysicalDevice physicalDevice,
++                             const AHardwareBuffer_Desc *desc,
++                             AHardwareBuffer **out)
++{
++   if (!physicalDevice || !desc || !out)
++      return -EINVAL;
++   VK_FROM_HANDLE(tu_physical_device, phys, physicalDevice);
++   const char *name = fd_dev_name(&phys->dev_id);
++   bool enabled = name && !strcmp(name, "Adreno (TM) 840") &&
++                  debug_get_bool_option("TU_A840_UBWC_REQUEST", false);
++   auto *gr = enabled ? vk_android_get_ugralloc() : nullptr;
++   return radix_allocate(desc, out, enabled, gr && u_gralloc_get_type(gr) == U_GRALLOC_TYPE_QCOM);
++}
++#endif
+diff --git a/src/vulkan/vulkan-android.sym b/src/vulkan/vulkan-android.sym
+--- a/src/vulkan/vulkan-android.sym
++++ b/src/vulkan/vulkan-android.sym
+@@ -4,6 +4,7 @@
+ 		# as HAL_MODULE_INFO_SYM (which is just a #define for HMI) and it's an
+ 		# instance of struct hwvulkan_module_t.
+ 		HMI;
++		radix_allocate_swapchain_ahb;
+ 
+ 	local:
+ 		# When static linking LLVM, all its symbols are public API.
+diff --git a/src/vulkan/vulkan-icd-android-symbols.txt b/src/vulkan/vulkan-icd-android-symbols.txt
+--- a/src/vulkan/vulkan-icd-android-symbols.txt
++++ b/src/vulkan/vulkan-icd-android-symbols.txt
+@@ -2,3 +2,4 @@
+ # as HAL_MODULE_INFO_SYM (which is just a #define for HMI) and it's an
+ # instance of struct hwvulkan_module_t.
+ HMI
++(optional) radix_allocate_swapchain_ahb

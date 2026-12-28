@@ -1,0 +1,169 @@
+diff --git a/src/util/u_gralloc/u_gralloc.c b/src/util/u_gralloc/u_gralloc.c
+--- a/src/util/u_gralloc/u_gralloc.c
++++ b/src/util/u_gralloc/u_gralloc.c
+@@ -9,6 +9,7 @@
+ 
+ #include <assert.h>
+ #include <errno.h>
++#include <limits.h>
+ 
+ #include "drm-uapi/drm_fourcc.h"
+ #include "util/log.h"
+@@ -111,6 +112,14 @@ u_gralloc_get_buffer_basic_info(struct u_gralloc *gralloc,
+    struct u_gralloc_buffer_basic_info info = {0};
+    int ret;
+ 
++   const native_handle_t *handle = hnd->handle;
++   if (!handle || handle->version != sizeof(*handle) ||
++       handle->numFds < 1 || handle->numFds > NATIVE_HANDLE_MAX_FDS ||
++       handle->numInts < 0 || handle->numInts > NATIVE_HANDLE_MAX_INTS ||
++       handle->data[0] < 0 || hnd->pixel_stride < 0 ||
++       hnd->pixel_stride > INT_MAX / 8)
++      return -EINVAL;
++
+    ret = gralloc->ops.get_buffer_basic_info(gralloc, hnd, &info);
+ 
+    if (ret)
+diff --git a/src/util/u_gralloc/u_gralloc.h b/src/util/u_gralloc/u_gralloc.h
+--- a/src/util/u_gralloc/u_gralloc.h
++++ b/src/util/u_gralloc/u_gralloc.h
+@@ -29,6 +29,8 @@ struct u_gralloc_buffer_handle {
+    const native_handle_t *handle;
+    int hal_format;
+    int pixel_stride;
++   /* Caller can resolve an unavailable modifier. Don't synthesize LINEAR. */
++   bool strict_modifier;
+ };
+ 
+ struct u_gralloc_buffer_basic_info {
+diff --git a/src/util/u_gralloc/u_gralloc_cros_api.c b/src/util/u_gralloc/u_gralloc_cros_api.c
+--- a/src/util/u_gralloc/u_gralloc_cros_api.c
++++ b/src/util/u_gralloc/u_gralloc_cros_api.c
+@@ -91,6 +91,8 @@ cros_get_buffer_info(struct u_gralloc *gralloc,
+ 
+    if (gr_mod->perform(gr_mod, CROS_GRALLOC_DRM_GET_BUFFER_INFO, hnd->handle,
+                        &info) == 0) {
++      if (info.num_fds < 1 || info.num_fds > 4)
++         return -EINVAL;
+       out->drm_fourcc = info.drm_fourcc;
+       out->modifier = info.modifier;
+       out->num_planes = info.num_fds;
+diff --git a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
+--- a/src/util/u_gralloc/u_gralloc_fallback.c
++++ b/src/util/u_gralloc/u_gralloc_fallback.c
+@@ -27,7 +27,7 @@ struct fallback_gralloc {
+ static unsigned
+ get_native_buffer_fds(const native_handle_t *handle, int fds[3])
+ {
+-   if (!handle)
++   if (!handle || handle->numFds > 3)
+       return 0;
+ 
+    /*
+@@ -149,7 +149,8 @@ fallback_gralloc_get_buffer_info(struct u_gralloc *gralloc,
+ 
+ #ifdef HAS_FREEDRENO
+    uint32_t gmsm = ('g' << 24) | ('m' << 16) | ('s' << 8) | 'm';
+-   if (hnd->handle->numInts >= 2 && hnd->handle->data[hnd->handle->numFds] == gmsm) {
++   if (!hnd->strict_modifier && hnd->handle->numInts >= 2 &&
++       hnd->handle->data[hnd->handle->numFds] == gmsm) {
+       /* This UBWC flag was introduced in a5xx. */
+       bool ubwc = hnd->handle->data[hnd->handle->numFds + 1] & 0x08000000;
+       out->modifier = ubwc ? DRM_FORMAT_MOD_QCOM_COMPRESSED : DRM_FORMAT_MOD_LINEAR;
+diff --git a/src/util/u_gralloc/u_gralloc_libdrm.c b/src/util/u_gralloc/u_gralloc_libdrm.c
+--- a/src/util/u_gralloc/u_gralloc_libdrm.c
++++ b/src/util/u_gralloc/u_gralloc_libdrm.c
+@@ -39,6 +39,11 @@ get_buffer_info(struct u_gralloc *gralloc,
+ {
+    struct libdrm_gralloc *gr = (struct libdrm_gralloc *)gralloc;
+    struct gralloc_handle_t *handle = (struct gralloc_handle_t *)hnd->handle;
++   if (handle->base.numFds != GRALLOC_HANDLE_NUM_FDS ||
++       handle->base.numInts != GRALLOC_HANDLE_NUM_INTS ||
++       handle->magic != GRALLOC_HANDLE_MAGIC ||
++       handle->version != GRALLOC_HANDLE_VERSION)
++      return -EINVAL;
+    assert(handle->base.numFds == GRALLOC_HANDLE_NUM_FDS);
+    assert(handle->base.numInts == GRALLOC_HANDLE_NUM_INTS);
+    assert(handle->magic == GRALLOC_HANDLE_MAGIC);
+diff --git a/src/util/u_gralloc/u_gralloc_qcom.c b/src/util/u_gralloc/u_gralloc_qcom.c
+--- a/src/util/u_gralloc/u_gralloc_qcom.c
++++ b/src/util/u_gralloc/u_gralloc_qcom.c
+@@ -96,7 +96,9 @@ get_buffer_info(struct u_gralloc *gralloc,
+    /* This may fail since some earlier MSM  grallocs do not support this
+     * perform call
+     */
+-   if (!err && out_flag)
++   if (err && hnd->strict_modifier)
++      out->modifier = DRM_FORMAT_MOD_INVALID;
++   else if (!err && out_flag)
+       out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
+    else
+       out->modifier = DRM_FORMAT_MOD_LINEAR;
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -52,6 +52,7 @@
+ #include <vndk/hardware_buffer.h>
+ #endif
+ 
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ static struct u_gralloc *_gralloc;
+@@ -137,7 +138,7 @@ vk_android_hal_open(const struct hw_module_t *mod, const char *id,
+    return 0;
+ }
+ 
+-static VkResult
++VkResult
+ vk_gralloc_to_drm_explicit_layout(
+    struct u_gralloc_buffer_handle *in_hnd,
+    VkImageDrmFormatModifierExplicitCreateInfoEXT *out,
+@@ -152,7 +153,7 @@ vk_gralloc_to_drm_explicit_layout(
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
+ 
+-   if (info.num_planes > max_planes) {
++   if (info.num_planes < 1 || info.num_planes > max_planes) {
+       mesa_loge("info.num_planes(%u) > max_planes(%u) unsupported",
+                 info.num_planes, max_planes);
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+@@ -182,6 +183,8 @@ vk_gralloc_to_drm_explicit_layout(
+    out->drmFormatModifier = info.modifier;
+    out->drmFormatModifierPlaneCount = info.num_planes;
+    for (size_t i = 0; i < info.num_planes; i++) {
++      if (info.offsets[i] < 0 || info.strides[i] <= 0)
++         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+       out_layouts[i].offset = info.offsets[i];
+       out_layouts[i].rowPitch = info.strides[i];
+    }
+@@ -1257,8 +1260,11 @@ vk_common_GetAndroidHardwareBufferPropertiesANDROID(
+    }
+ 
+    const native_handle_t *handle = AHardwareBuffer_getNativeHandle(buffer);
+-   assert(handle && handle->numFds > 0);
+-   pProperties->allocationSize = lseek(handle->data[0], 0, SEEK_END);
++   struct stat st;
++   if (!handle || handle->version != sizeof(*handle) || handle->numFds < 1 ||
++       fstat(handle->data[0], &st) || st.st_size <= 0)
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++   pProperties->allocationSize = st.st_size;
+ 
+    VkMemoryFdPropertiesKHR fd_props = {
+       .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
+diff --git a/src/vulkan/runtime/vk_android.h b/src/vulkan/runtime/vk_android.h
+--- a/src/vulkan/runtime/vk_android.h
++++ b/src/vulkan/runtime/vk_android.h
+@@ -43,6 +43,12 @@ struct vk_image;
+ 
+ struct u_gralloc *vk_android_get_ugralloc(void);
+ 
++struct u_gralloc_buffer_handle;
++VkResult vk_gralloc_to_drm_explicit_layout(
++   struct u_gralloc_buffer_handle *in_hnd,
++   VkImageDrmFormatModifierExplicitCreateInfoEXT *out,
++   VkSubresourceLayout *out_layouts, int max_planes);
++
+ VkResult vk_android_import_anb(struct vk_device *device,
+                                const VkImageCreateInfo *pCreateInfo,
+                                const VkAllocationCallbacks *alloc,

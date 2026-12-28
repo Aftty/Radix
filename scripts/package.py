@@ -40,6 +40,12 @@ def verify_elf(data):
     check(loads, "No load segments")
 
 
+def verify_layout(data):
+    markers = (b'Radix/A840 via=%s hal=%d pitch=%llu result=%s', b'AIMapper_loadIMapper',
+               b'mapper5', b'linear-only', b'gmsm')
+    check(all(marker in data for marker in markers), "Android layout policy missing")
+
+
 def verify(work, library):
     names = verify_patches(work)
     version = (ROOT / 'VERSION').read_text().strip()
@@ -49,10 +55,12 @@ def verify(work, library):
     check(("git-" + pins["mesa"][:10]).encode() in data, "Wrong Mesa revision")
     check(b"Adreno (TM) 840" in data and b"TU_A840_SYSMEM_FAST" in data, "A840 support missing")
     check((' / Radix ' + version).encode() in data, "Driver version mismatch")
-    check(b'Radix/A840 ' in data and b'format-flags' in data, "Android layout fix missing")
+    verify_layout(data)
     table = subprocess.check_output(["readelf", "-W", "--dyn-syms", library], text=True)
     check(re.search(r"OBJECT\s+GLOBAL\s+DEFAULT\s+[0-9]+\s+HMI$", table, re.M),
           "Missing Android HAL module entry point")
+    check(re.search(r"FUNC\s+GLOBAL\s+DEFAULT\s+[0-9]+\s+radix_allocate_swapchain_ahb$", table, re.M),
+          "Missing optional swapchain allocation hook")
     dynamic = subprocess.check_output(["readelf", "-dW", library], text=True)
     check("[libc.so]" in dynamic and "[libc.so.6]" not in dynamic, "Expected Android bionic")
     needed = set(re.findall(r'NEEDED.*?\[(.*?)\]', dynamic))

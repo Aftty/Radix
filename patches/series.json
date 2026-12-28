@@ -119,10 +119,24 @@
     "summary": "TU_A840_TRACE_PASS=N logs a 256-pass window of mode, UBWC coverage, tile candidates, draw IB bytes and flush commands"
   },
   {
+    "file": "android-gralloc.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Validate native handles before backend access and preserve unavailable modifiers for strict clients."
+  },
+  {
     "file": "a840-android-layout.patch",
     "targets": [
       "android"
     ],
-    "summary": "A840 only. Resolve missing Android RGB layout information on native buffer and AHardwareBuffer imports with format checks and Mesa layout sizes."
+    "summary": "Resolve A840 RGB imports with explicit DRM or stable Mapper 5 metadata, bounded gmsm fallback and final FDL range checks."
+  },
+  {
+    "file": "a840-swapchain-request.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Optional custom-loader AHB allocation with TU_A840_UBWC_REQUEST=1, QCOM GPU-only probe and normal retry."
   }
 ]

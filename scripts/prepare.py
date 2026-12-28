@@ -13,13 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def read_series(directory):
+    if directory.is_symlink() or (directory / 'series.json').is_symlink():
+        raise ValueError('Symlink in patch series')
     series = json.loads((directory / 'series.json').read_text())
     files = []
     for spec in series:
         name = spec['file']
         if (not re.fullmatch('[a-z0-9][a-z0-9.-]*[.]patch', name)
                 or spec['targets'] != ['android'] or name in files
-                or (directory / name).is_symlink()):
+                or not (directory / name).is_file() or (directory / name).is_symlink()):
             raise ValueError('Unexpected Radix patch entry ' + str(name))
         files.append(name)
     actual = {f.name for f in directory.iterdir() if f.name != 'series.json'}
@@ -66,6 +68,48 @@ def inputs():
     return mesa
 
 
+ANDROID_FILES = {
+    'src/vulkan/vulkan-android.sym',
+    'src/vulkan/vulkan-icd-android-symbols.txt',
+    'src/vulkan/runtime/vk_android.c',
+    'src/vulkan/runtime/vk_android.h',
+    'src/util/u_gralloc/u_gralloc.h',
+    'src/util/u_gralloc/u_gralloc_fallback.c',
+    'src/util/u_gralloc/u_gralloc.c',
+    'src/util/u_gralloc/u_gralloc_cros_api.c',
+    'src/util/u_gralloc/u_gralloc_libdrm.c',
+    'src/util/u_gralloc/u_gralloc_qcom.c',
+}
+
+
+def patch_paths(patch, tree):
+    """Accept only inline edits to existing regular files with identical paths."""
+    if patch.is_symlink() or tree.is_symlink():
+        raise ValueError('Unexpected symlink')
+    raw = patch.read_text()
+    paths = []
+    # Keep both Git and unified headers canonical. Disallow mode changes,
+    # copies, renames, binary diffs and extra unpaired file sections.
+    sections = raw.split('diff --git ')
+    if sections[0] or len(sections) < 2:
+        raise ValueError('Expected Git diff')
+    for section in sections[1:]:
+        header = re.match(r'a/([a-zA-Z0-9_./-]+) b/\1\n--- a/\1\n\+\+\+ b/\1\n@@ ', section)
+        if not header or re.search(r'^(--- |\+\+\+ |[^ +@\n-])', section[header.end()-1:], re.M):
+            raise ValueError(f'Unexpected diff headers in {patch.name}')
+        name = header[1]
+        path = Path(name)
+        if (path.as_posix() != name or '..' in path.parts or
+                any(part.startswith('.') for part in path.parts) or
+                (path.parts[:2] != ('src', 'freedreno') and name not in ANDROID_FILES)):
+            raise ValueError('Unexpected patch path ' + name)
+        if (not (tree / path).is_file() or
+                any((tree / part).is_symlink() for part in (path, *path.parents))):
+            raise ValueError('Missing or linked patch target ' + name)
+        paths.append(path)
+    return paths
+
+
 def prepare(work):
     files = read_series(ROOT / 'patches')
     target = work / 'mesa'
@@ -75,6 +119,7 @@ def prepare(work):
     subprocess.run(['git', 'init', '-q', target], check=True)
     applied = []
     for name in files:
+        patch_paths(ROOT / 'patches' / name, target)
         subprocess.run(['git', 'apply', '--whitespace=error', ROOT / 'patches' / name],
                        cwd=target, check=True)
         applied.append(name)
@@ -90,12 +135,9 @@ def verify_patches(work):
         raise ValueError('The build used an unexpected patch order')
     touched = set()
     for name in names:
-        data = (ROOT / 'patches' / name).read_text()
-        for match in re.findall(r'^--- a/(.+)$', data, re.MULTILINE):
-            path = Path(match)
-            if '..' in path.parts or path.parts[:2] != ('src', 'freedreno'):
-                raise ValueError('Unexpected target in ' + name)
-            touched.add(path)
+        patch = ROOT / 'patches' / name
+        touched.update(patch_paths(patch, work / 'mesa'))
+        patch_paths(patch, ROOT / 'sources/mesa')
 
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
