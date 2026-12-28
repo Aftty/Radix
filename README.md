@@ -1,3 +1,9 @@
+# Radix 1.1 development
+
+This branch builds Android ARM64/KGSL test drivers. See the [1.1 handoff](docs/1.1-handoff.md) for the two comparison builds, checksums, experimental options and hardware limits. The published release notes and download links below apply to r2.
+
+이 브랜치는 1.1 개발용입니다. [인계 문서](docs/1.1-handoff.md)에 dev.1과 dev.2의 차이, 검사 결과, 미검증 항목과 복원 절차가 있습니다. 아래 배포 안내와 다운로드는 r2 기준입니다.
+
 # Radix v1.0.0-r2 (Credits)
 
 Radix is a Mesa Turnip Vulkan driver for Android ARM64 apps with custom GPU driver support. This version targets Adreno 840 and builds directly from Mesa with the Android NDK.
