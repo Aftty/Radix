@@ -99,7 +99,8 @@ class IndependentBuild(unittest.TestCase):
         self.assertEqual(MESA_FILES, {
             'android-extension-names.patch': 'src/vulkan/util/vk_extensions_gen.py',
             'android-shader-cache.patch': 'src/util/disk_cache_os.c',
-            'mesa-logic-op.patch': 'src/vulkan/runtime/vk_graphics_state.c'})
+            'mesa-logic-op.patch': 'src/vulkan/runtime/vk_graphics_state.c',
+            'mesa-timeline-export.patch': 'src/vulkan/runtime/vk_semaphore.c'})
         for name, key in MESA_FILES.items():
             with self.subTest(name):
                 self.check_boundary(name, key)

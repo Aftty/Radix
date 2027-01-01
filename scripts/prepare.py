@@ -88,6 +88,7 @@ MESA_FILES = {
     'android-extension-names.patch': 'src/vulkan/util/vk_extensions_gen.py',
     'android-shader-cache.patch': 'src/util/disk_cache_os.c',
     'mesa-logic-op.patch': 'src/vulkan/runtime/vk_graphics_state.c',
+    'mesa-timeline-export.patch': 'src/vulkan/runtime/vk_semaphore.c',
 }
 
 

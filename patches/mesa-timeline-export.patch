@@ -1,0 +1,16 @@
+diff --git a/src/vulkan/runtime/vk_semaphore.c b/src/vulkan/runtime/vk_semaphore.c
+--- a/src/vulkan/runtime/vk_semaphore.c
++++ b/src/vulkan/runtime/vk_semaphore.c
+@@ -161,6 +161,12 @@ vk_common_CreateSemaphore(VkDevice _device,
+    VkExternalSemaphoreHandleTypeFlags handle_types =
+       export ? export->handleTypes : 0;
+ 
++   /* A timeline semaphore has no sync file, and exporting one is refused. Some
++    * layers still ask for it on every semaphore, which other drivers accept.
++    */
++   if (semaphore_type == VK_SEMAPHORE_TYPE_TIMELINE)
++      handle_types &= ~VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
++
+    const struct vk_sync_type *sync_type =
+       get_semaphore_sync_type(device->physical, semaphore_type, handle_types);
+    if (sync_type == NULL) {

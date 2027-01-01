@@ -376,5 +376,19 @@
       "android"
     ],
     "summary": "Set MUTABLEEN for compressed images which are viewed both as integers and as another type on A750."
+  },
+  {
+    "file": "mesa-timeline-export.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Accept a timeline semaphore created with SYNC_FD export and ignore that handle type, like other drivers. Some Winlator display layers add it to every semaphore, and DXVK could not create its device. Exporting one is still refused."
+  },
+  {
+    "file": "tu-kgsl-wait-any.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "KGSL: a wait for any of several fences covers the ones which are submitted later. It returned a timeout at once, or missed them."
   }
 ]

@@ -1,0 +1,82 @@
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -1045,14 +1045,12 @@ kgsl_syncobj_wait(struct tu_device *device,
+    for (uint32_t i = 0; i < count && (sync = syncobjs[i]); i++)                                                        \
+       if (sync->state == filter)
+ 
++/* Unsignaled syncobjs are ignored, see kgsl_syncobj_wait_any(). */
+ static VkResult
+-kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, uint32_t count, uint64_t abs_timeout_ns)
++kgsl_syncobj_wait_any_submitted(struct tu_device *device,
++                                struct kgsl_syncobj **syncobjs,
++                                uint32_t count, uint64_t abs_timeout_ns)
+ {
+-   if (count == 0)
+-      return VK_TIMEOUT;
+-   else if (count == 1)
+-      return kgsl_syncobj_wait(device, syncobjs[0], abs_timeout_ns);
+-
+    uint32_t num_fds = 0;
+    struct tu_queue *queue = NULL;
+    struct kgsl_syncobj *sync = NULL;
+@@ -1174,6 +1172,59 @@ finish:
+    return result;
+ }
+ 
++static VkResult
++kgsl_syncobj_wait_any(struct tu_device *device, struct kgsl_syncobj **syncobjs,
++                      uint32_t count, uint64_t abs_timeout_ns)
++{
++   if (count == 0)
++      return VK_TIMEOUT;
++   else if (count == 1)
++      return kgsl_syncobj_wait(device, syncobjs[0], abs_timeout_ns);
++
++   while (abs_timeout_ns != 0) {
++      /* The submit thread may not have reached some of the syncobjs yet. The
++       * kernel can't wait for those.
++       */
++      bool submitted = false, unsignaled = false;
++      int ret = thrd_success;
++
++      mtx_lock(&device->submit_mutex);
++      for (uint32_t i = 0; i < count; i++) {
++         if (syncobjs[i]->state == KGSL_SYNCOBJ_STATE_UNSIGNALED)
++            unsignaled = true;
++         else
++            submitted = true;
++      }
++
++      if (!submitted) {
++         struct timespec abstime;
++         timespec_from_nsec(&abstime, abs_timeout_ns);
++         ret = abs_timeout_ns == UINT64_MAX ?
++            u_cnd_monotonic_wait(&device->timeline_cond, &device->submit_mutex) :
++            u_cnd_monotonic_timedwait(&device->timeline_cond, &device->submit_mutex, &abstime);
++      }
++      mtx_unlock(&device->submit_mutex);
++
++      if (ret == thrd_timedout)
++         return VK_TIMEOUT;
++      if (ret != thrd_success)
++         return vk_errorf(device, VK_ERROR_UNKNOWN, "KGSL pending sync wait failed: %d", ret);
++      if (!submitted)
++         continue;
++      if (!unsignaled)
++         break;
++
++      /* Wait for the submitted ones, but look for new ones once in a while. */
++      uint64_t slice_ns = MIN2(os_time_get_nano() + 1000000, abs_timeout_ns);
++      VkResult result =
++         kgsl_syncobj_wait_any_submitted(device, syncobjs, count, slice_ns);
++      if (result != VK_TIMEOUT || slice_ns == abs_timeout_ns)
++         return result;
++   }
++
++   return kgsl_syncobj_wait_any_submitted(device, syncobjs, count, abs_timeout_ns);
++}
++
+ static VkResult
+ kgsl_syncobj_export(struct tu_device *device, struct kgsl_syncobj *s, int *pFd)
+ {
