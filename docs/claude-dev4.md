@@ -8,7 +8,7 @@ Aftty/Radix의 Android ARM64·KGSL 시험판을 독립 검토해 주세요. 첫 
 | --- | --- |
 | 화면 비교판 | [v1.1.0-dev.3](https://github.com/Aftty/Radix/releases/tag/v1.1.0-dev.3) · `924b41fba46c3c5db201e1232c996c9846cf0911` |
 | 검토판 | [v1.1.0-dev.4](https://github.com/Aftty/Radix/releases/tag/v1.1.0-dev.4) · 브랜치 `radix/1.1-dev4` |
-| 드라이버 변경 | `dfe918b3ff507e8fbd155171fc3c26ce23dae4b8` · [패치](../patches/a840-batch-bindings.patch) |
+| 드라이버 변경 | `dfe918b3ff507e8fbd155171fc3c26ce23dae4b8` · [패치](https://github.com/Aftty/Radix/blob/v1.1.0-dev.4/patches/a840-batch-bindings.patch) |
 | 패키지 변경 | `d7f684d944f9e8826d8c4faaa24ab05556615dd3` · 로더 리비전 8 |
 | 고정 입력 | Mesa `378259423449d7b45f335ae4c6b4b7d10ba61549` · NDK r26d `26.3.11579264` · 최소 API 30 |
 
