@@ -552,6 +552,181 @@ static void sets_limit(Vk &vk)
    CHECK(!create(max + 2, 1, false, ind));
 }
 
+// A copy between multisampled images, which uses the 3D pipe.
+static void copy_3d(Vk &vk)
+{
+   VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+   ci.imageType = VK_IMAGE_TYPE_2D;
+   ci.format = COLOR;
+   ci.extent = {256, 256, 1};
+   ci.mipLevels = ci.arrayLayers = 1;
+   ci.samples = VK_SAMPLE_COUNT_4_BIT;
+   ci.usage = COLOR_USE | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+   VkImage src = vk.bound_image(ci), dst = vk.bound_image(ci);
+   VkImageCopy region = {};
+   region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+   region.extent = ci.extent;
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   vk.fn<PFN_vkCmdCopyImage>("vkCmdCopyImage")(c, src, VK_IMAGE_LAYOUT_GENERAL, dst,
+                                               VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+   vk.end(c);
+   vk.submit({c});
+}
+
+// Offsets for a set whose layout is VK_NULL_HANDLE in an independent layout.
+static void null_set_layout(Vk &vk)
+{
+   const VkDescriptorSetLayoutCreateFlags flag = VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+   auto set = vk.set_layout(SSBO, 1, flag);
+   auto layout = vk.layout({set, VK_NULL_HANDLE}, VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT);
+   auto c = vk.cmd();
+   vk.begin(c);
+   VkDescriptorBufferBindingInfoEXT info = {VK_STRUCTURE_TYPE_DESCRIPTOR_BUFFER_BINDING_INFO_EXT};
+   info.address = 0x100000;
+   info.usage = VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT;
+   vk.fn<PFN_vkCmdBindDescriptorBuffersEXT>("vkCmdBindDescriptorBuffersEXT")(c, 1, &info);
+   const uint32_t buffers[] = {0, 0};
+   const VkDeviceSize offsets[] = {0, 256};
+   vk.fn<PFN_vkCmdSetDescriptorBufferOffsetsEXT>("vkCmdSetDescriptorBufferOffsetsEXT")(
+      c, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, buffers, offsets);
+   vk.end(c);
+}
+
+// Texture descriptor of a compressed NV12 image, as video decoders export it.
+static void nv12(Vk &vk)
+{
+   const VkFormat format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+   const uint64_t compressed = 0x0500000000000001ull; // DRM_FORMAT_MOD_QCOM_COMPRESSED
+   VkImageDrmFormatModifierListCreateInfoEXT list =
+      {VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT};
+   list.drmFormatModifierCount = 1;
+   list.pDrmFormatModifiers = &compressed;
+   VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &list};
+   ci.imageType = VK_IMAGE_TYPE_2D;
+   ci.format = format;
+   ci.extent = {1920, 1080, 1};
+   ci.mipLevels = ci.arrayLayers = 1;
+   ci.samples = VK_SAMPLE_COUNT_1_BIT;
+   ci.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+   ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+   VkImage img = vk.bound_image(ci);
+   VkSubresourceLayout meta;
+   VkImageSubresource plane = {VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, 0, 0};
+   vk.fn<PFN_vkGetImageSubresourceLayout>("vkGetImageSubresourceLayout")(vk.dev, img, &plane, &meta);
+
+   VkSamplerYcbcrConversionCreateInfo yi = {VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO};
+   yi.format = format;
+   yi.ycbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_709;
+   VkSamplerYcbcrConversionInfo conversion = {VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO};
+   OK(vk.fn<PFN_vkCreateSamplerYcbcrConversion>("vkCreateSamplerYcbcrConversion")(
+      vk.dev, &yi, nullptr, &conversion.conversion));
+   VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, &conversion};
+   vi.image = img;
+   vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+   vi.format = format;
+   vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+   VkDescriptorImageInfo image = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL};
+   OK(vk.fn<PFN_vkCreateImageView>("vkCreateImageView")(vk.dev, &vi, nullptr, &image.imageView));
+   VkDescriptorGetInfoEXT get = {VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT};
+   get.type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+   get.data.pSampledImage = &image;
+   uint32_t words[16] = {};
+   vk.fn<PFN_vkGetDescriptorEXT>("vkGetDescriptorEXT")(vk.dev, &get, sizeof(words), words);
+   printf("pitch %llu\n", (unsigned long long)meta.rowPitch);
+   printf("descriptor");
+   for (uint32_t w : words)
+      printf(" %08x", w);
+   printf("\n");
+}
+
+// A render target with views of two formats.
+static void mutable_formats(Vk &vk, VkFormat second)
+{
+   VkImageView color = vk.image(COLOR, COLOR_USE | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                VK_IMAGE_ASPECT_COLOR_BIT, 256, 256, {COLOR, second});
+   Vk::Gfx g;
+   g.fs = "color.frag";
+   g.color = COLOR;
+   VkPipeline p = vk.graphics(g);
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   vk.rendering(c, color, VK_NULL_HANDLE);
+   vk.bind(c, p);
+   vk.draw(c, 3);
+   vk.end_rendering(c);
+   vk.end(c);
+   vk.submit({c});
+}
+
+// Requests which cannot fit are refused before they reach the kernel.
+static void limits(Vk &vk)
+{
+   const uint64_t before = kernel.attempts;
+   VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+   ai.allocationSize = vk.mem.memoryHeaps[0].size + (1 << 20);
+   VkDeviceMemory m;
+   VkResult r = vk.fn<PFN_vkAllocateMemory>("vkAllocateMemory")(vk.dev, &ai, nullptr, &m);
+   CHECK(r == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   printf("kernel allocations %llu\n", (unsigned long long)(kernel.attempts - before));
+   VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+   ci.imageType = VK_IMAGE_TYPE_2D;
+   ci.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+   ci.extent = {16384, 16384, 1};
+   ci.mipLevels = 1;
+   ci.arrayLayers = 2048;
+   ci.samples = VK_SAMPLE_COUNT_1_BIT;
+   ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+   VkImage img;
+   r = vk.fn<PFN_vkCreateImage>("vkCreateImage")(vk.dev, &ci, nullptr, &img);
+   printf("image %d\n", r);
+}
+
+// A vertex and a fragment shader with one uniform buffer and one texture.
+static void shader_pair(Vk &vk, const std::string &vs, const std::string &fs)
+{
+   const VkDescriptorType TEX = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+   auto layout = vk.layout({vk.set_layout(UBO, 1), vk.set_layout(TEX, 1)});
+   VkDescriptorPoolSize sizes[] = {{UBO, 1}, {TEX, 1}};
+   VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+   pi.maxSets = 2;
+   pi.poolSizeCount = 2;
+   pi.pPoolSizes = sizes;
+   VkDescriptorPool pool;
+   OK(vk.fn<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(vk.dev, &pi, nullptr, &pool));
+   VkBuffer buf = vk.buffer(65536, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+   VkDescriptorSet sets[] = {vk.descriptor_set(pool, vk.set_layout(UBO, 1), UBO, 1, buf),
+                             vk.descriptor_set(pool, vk.set_layout(TEX, 1), TEX, 0, buf)};
+   VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+   VkDescriptorImageInfo image = {};
+   OK(vk.fn<PFN_vkCreateSampler>("vkCreateSampler")(vk.dev, &si, nullptr, &image.sampler));
+   image.imageView = vk.image(COLOR, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+   image.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+   VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+   w.dstSet = sets[1];
+   w.descriptorCount = 1;
+   w.descriptorType = TEX;
+   w.pImageInfo = &image;
+   vk.fn<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(vk.dev, 1, &w, 0, nullptr);
+   VkImageView color = vk.image(COLOR, COLOR_USE, VK_IMAGE_ASPECT_COLOR_BIT);
+   Vk::Gfx g;
+   g.vs = vs.c_str();
+   g.fs = fs.c_str();
+   g.color = COLOR;
+   g.layout = layout;
+   VkPipeline p = vk.graphics(g);
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   vk.fn<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(
+      c, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 2, sets, 0, nullptr);
+   vk.rendering(c, color, VK_NULL_HANDLE);
+   vk.bind(c, p);
+   vk.draw(c, 3);
+   vk.end_rendering(c);
+   vk.end(c);
+   vk.submit({c});
+}
+
 // Record `draws` draws. Returns the result of vkEndCommandBuffer.
 static VkResult record(Vk &vk, VkCommandBuffer c, VkPipeline p, VkImageView color, int draws)
 {
@@ -711,6 +886,7 @@ static void library_oom(Vk &vk, bool host)
       for (auto q : live)
          destroy(vk.dev, q, nullptr);
       OK(create(vk.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p));
+      printf("pipeline block %llu\n", (unsigned long long)kernel.last);
       destroy(vk.dev, p, nullptr);
    }
 }
@@ -758,8 +934,8 @@ static void translation_layers(Vk &vk)
 int main(int argc, char **argv)
 {
    CHECK(argc == 4);
-   Vk vk(argv[1], argv[2]);
    std::string s = argv[3];
+   Vk vk(argv[1], argv[2], s == "null-set-layout" || s == "nv12");
    if (s.rfind("blend-", 0) == 0)
       blend_constants(vk, s.substr(6));
    else if (s.rfind("indirect-", 0) == 0)
@@ -795,6 +971,18 @@ int main(int argc, char **argv)
       translation_layers(vk);
    else if (s == "prefetch")
       prefetch(vk);
+   else if (s == "copy-3d")
+      copy_3d(vk);
+   else if (s == "null-set-layout")
+      null_set_layout(vk);
+   else if (s == "nv12")
+      nv12(vk);
+   else if (s == "mutable-int" || s == "mutable-srgb")
+      mutable_formats(vk, s == "mutable-int" ? VK_FORMAT_R8G8B8A8_UINT : VK_FORMAT_R8G8B8A8_SRGB);
+   else if (s == "limits")
+      limits(vk);
+   else if (s.rfind("quirk-", 0) == 0)
+      shader_pair(vk, s + ".vert", "quirk.frag");
    else if (s == "sets-limit")
       sets_limit(vk);
    else

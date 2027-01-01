@@ -27,7 +27,7 @@
 // counts live BOs and lets a chosen allocation fail.
 struct Kernel {
    std::map<uint32_t, uint64_t> live;
-   uint64_t bytes = 0, allocations = 0;
+   uint64_t bytes = 0, allocations = 0, attempts = 0, last = 0;
    int64_t fail_after = -1;
 };
 inline Kernel kernel;
@@ -43,6 +43,7 @@ extern "C" __attribute__((visibility("default"))) int ioctl(int fd, unsigned lon
    struct GemClose { uint32_t handle, pad; };
    const bool drm = _IOC_TYPE(request) == 'd';
    const bool create = drm && _IOC_NR(request) == 0x42; // DRM_MSM_GEM_NEW
+   kernel.attempts += create;
    if (create && kernel.fail_after >= 0 && kernel.fail_after-- == 0) {
       errno = ENOMEM;
       return -1;
@@ -54,6 +55,7 @@ extern "C" __attribute__((visibility("default"))) int ioctl(int fd, unsigned lon
       kernel.live[n->handle] = n->size;
       kernel.bytes += n->size;
       kernel.allocations++;
+      kernel.last = n->size;
    } else if (r == 0 && closed) {
       kernel.bytes -= kernel.live[closed];
       kernel.live.erase(closed);
@@ -81,7 +83,8 @@ struct Vk {
       return f;
    }
 
-   Vk(const char *icd, const char *shader_dir) : shaders(shader_dir)
+   // `descriptors` adds descriptor buffers, YCbCr and DRM format modifiers.
+   Vk(const char *icd, const char *shader_dir, bool descriptors = false) : shaders(shader_dir)
    {
       void *lib = dlopen(icd, RTLD_NOW | RTLD_LOCAL);
       if (!lib) {
@@ -121,6 +124,15 @@ struct Vk {
       VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &gpl};
       f2.features.robustBufferAccess = VK_FALSE;
       f2.features.multiDrawIndirect = VK_TRUE;
+      f2.features.samplerAnisotropy = VK_TRUE;
+      VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+      f12.bufferDeviceAddress = VK_TRUE;
+      VkPhysicalDeviceSamplerYcbcrConversionFeatures ycbcr =
+         {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES, &f12, VK_TRUE};
+      VkPhysicalDeviceDescriptorBufferFeaturesEXT db =
+         {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT, &ycbcr, VK_TRUE};
+      if (descriptors)
+         f13.pNext = &db;
       float prio = 1;
       VkDeviceQueueCreateInfo q = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
       q.queueCount = 1;
@@ -129,8 +141,9 @@ struct Vk {
       dci.queueCreateInfoCount = 1;
       dci.pQueueCreateInfos = &q;
       const char *ext[] = {"VK_KHR_pipeline_library", "VK_EXT_graphics_pipeline_library",
-                           "VK_EXT_extended_dynamic_state3"};
-      dci.enabledExtensionCount = 3;
+                           "VK_EXT_extended_dynamic_state3", "VK_EXT_descriptor_buffer",
+                           "VK_EXT_image_drm_format_modifier"};
+      dci.enabledExtensionCount = descriptors ? 5 : 3;
       dci.ppEnabledExtensionNames = ext;
       OK(fn<PFN_vkCreateDevice>("vkCreateDevice")(phys, &dci, nullptr, &dev));
       fn<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(dev, 0, 0, &queue);
@@ -163,9 +176,24 @@ struct Vk {
       return m;
    }
 
-   VkImageView image(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
-                     uint32_t w = 256, uint32_t h = 256) const
+   VkImage bound_image(const VkImageCreateInfo &ci) const
    {
+      VkImage img;
+      OK(fn<PFN_vkCreateImage>("vkCreateImage")(dev, &ci, nullptr, &img));
+      VkMemoryRequirements req;
+      fn<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(dev, img, &req);
+      OK(fn<PFN_vkBindImageMemory>("vkBindImageMemory")(dev, img, alloc(req), 0));
+      return img;
+   }
+
+   // `views` makes the image mutable, with these formats for its views.
+   VkImageView image(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
+                     uint32_t w = 256, uint32_t h = 256,
+                     const std::vector<VkFormat> &views = {}) const
+   {
+      VkImageFormatListCreateInfo list = {VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+      list.viewFormatCount = views.size();
+      list.pViewFormats = views.data();
       VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
       ci.imageType = VK_IMAGE_TYPE_2D;
       ci.format = format;
@@ -173,11 +201,11 @@ struct Vk {
       ci.mipLevels = ci.arrayLayers = 1;
       ci.samples = VK_SAMPLE_COUNT_1_BIT;
       ci.usage = usage;
-      VkImage img;
-      OK(fn<PFN_vkCreateImage>("vkCreateImage")(dev, &ci, nullptr, &img));
-      VkMemoryRequirements req;
-      fn<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(dev, img, &req);
-      OK(fn<PFN_vkBindImageMemory>("vkBindImageMemory")(dev, img, alloc(req), 0));
+      if (!views.empty()) {
+         ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+         ci.pNext = &list;
+      }
+      VkImage img = bound_image(ci);
       VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
       vi.image = img;
       vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -399,6 +427,7 @@ struct Vk {
       ba.srcColorBlendFactor = VK_BLEND_FACTOR_CONSTANT_COLOR;
       ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
       VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+      cb.logicOp = VK_LOGIC_OP_MAX_ENUM; // Ignored while logic operations are disabled.
       std::vector<VkPipelineColorBlendAttachmentState> bas(g.targets, ba);
       cb.attachmentCount = g.targets;
       cb.pAttachments = bas.data();

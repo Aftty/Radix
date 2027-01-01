@@ -28,8 +28,7 @@ struct tu_nir_shaders { int base; };
 struct tu_graphics_lib_pipeline {
    struct { tu_serialized_nir nir; tu_shader_key key; } shaders[count];
 };
-struct physical { bool a840_defer_lto_nir; };
-struct logical { physical *physical_device; int vk, mem_cache; };
+struct logical { int vk, mem_cache; };
 struct build {
    logical *device;
    int create_flags, mem_ctx, cache, state;
@@ -72,9 +71,6 @@ void vk_pipeline_hash_shader_stage(int, const VkPipelineShaderStageCreateInfo *s
    ++obs.direct;
 }
 // HASH
-void configure(physical *device, const char *fd_name) {
-   // DEVICE
-}
 nir_shader *tu_deserialize_nir(int, logical *, const tu_serialized_nir *n) {
    static nir_shader temp[count];
    assert(n && n->data && obs.decoded < count);
@@ -139,8 +135,7 @@ int bits(int n) {
 }
 int main() {
    unsigned tests = 0;
-   physical gpu = {};
-   logical dev = {&gpu};
+   logical dev = {};
    build b = {&dev};
    tu_graphics_lib_pipeline vertex = {}, fragment = {};
    b.num_libraries = 2;
@@ -164,33 +159,31 @@ int main() {
             stage.nir = {data[i], 5};
             stage.key.word = 221 + i;
          }
-      for (int flags = 0; flags < 64; ++flags)
+      for (int flags = 0; flags < 32; ++flags)
       for (int hits = 0; hits <= n; ++hits)
       for (int fail = 0; fail <= bits(linked); ++fail) {
-         bool a840 = flags & 1, forbid = flags & 2, retain = flags & 4;
-         bool capture = flags & 8, disk = flags & 16, missing = flags & 32;
-         configure(&gpu, a840 ? "Adreno (TM) 840" : "Adreno (TM) 830");
-         assert(gpu.a840_defer_lto_nir == a840);
+         bool forbid = flags & 1, retain = flags & 2;
+         bool capture = flags & 4, disk = flags & 8, missing = flags & 16;
          obs = {};
          pipeline_feedback = {};
          obs.fail_decode = fail;
          obs.hits = hits; obs.disk = disk; obs.nir_missing = missing;
          obs.linked = linked; obs.direct_mask = direct;
-         b.create_flags = (linked ? 1 : 0) | (flags & 6);
+         b.create_flags = (linked ? 1 : 0) | (forbid ? 2 : 0) | (retain ? 4 : 0);
          b.cache = 1;
          int res = run(&b, capture);
          bool full = !capture && hits == n && !(retain && missing);
-         bool materialize = !a840 || (!full && !forbid);
+         bool materialize = !full && !forbid;
          bool oom = fail && materialize;
          assert(res == (oom ? -1 : (!full && forbid ? 1 : 0)));
          assert(obs.decoded == (oom ? fail : (materialize ? bits(linked) : 0)));
-         assert(obs.serialized == (a840 || oom ? 0 : bits(linked)));
+         assert(obs.serialized == 0);
          assert(obs.compiled == int(!full && !forbid && !oom));
-         assert(obs.direct == (oom && !a840 ? 0 : bits(direct)));
+         assert(obs.direct == bits(direct));
          assert(pipeline_feedback.flags == (full && !disk && !oom ? 8 : 0));
-         assert(obs.nir_lookup == int(!(oom && !a840) && !capture && hits == n && retain));
+         assert(obs.nir_lookup == int(!capture && hits == n && retain));
          if (res) assert(obs.refs == 0);
-         if (!capture && !(oom && !a840)) {
+         if (!capture) {
             int cursor = 0;
             for (int i = 0; i < count && cursor <= hits; ++i) {
                if (lookup_mask & (1 << i)) {

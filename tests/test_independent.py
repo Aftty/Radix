@@ -5,21 +5,20 @@ import json
 import unittest
 import tempfile
 import subprocess
-from scripts.prepare import ROOT, read_series, patch_paths, ANDROID_FILES, check_regular, patch_targets, reverse
+from scripts.prepare import ROOT, read_series, patch_paths, ANDROID_FILES, MESA_FILES, check_regular, patch_targets, reverse
 
 
 class IndependentBuild(unittest.TestCase):
     def test_series(self):
         files = read_series(ROOT / 'patches')
-        self.assertTrue({'a840-lto.patch','a840-budget.patch','a840.patch',
+        self.assertTrue({'tu-lto-nir.patch', 'tu-budget.patch', 'tu-pipeline-pool.patch',
                          'tu-heap-lifetime.patch','radix-info.patch',
                          'a840-android-layout.patch'}.issubset(files))
         self.assertNotIn('a840-ir3-rules.patch', files)
         for name in files:
             raw = (ROOT / 'patches' / name).read_text()
-            if name == 'android-extension-names.patch':
-                self.assertEqual(patch_targets(name, raw),
-                                 {Path('src/vulkan/util/vk_extensions_gen.py'): False})
+            if name in MESA_FILES:
+                self.assertEqual(patch_targets(name, raw), {Path(MESA_FILES[name]): False})
             elif name == 'android-gralloc.patch':
                 paths = {line[6:] for line in raw.splitlines() if line.startswith('--- a/')}
                 self.assertEqual(paths, {f for f in ANDROID_FILES if f.endswith(('.c', '.h'))})
@@ -94,12 +93,21 @@ class IndependentBuild(unittest.TestCase):
             with self.assertRaises(ValueError):
                 patch_paths(diff, root)
 
-    def test_registry_boundary(self):
-        name = 'android-extension-names.patch'
-        key = 'src/vulkan/util/vk_extensions_gen.py'
+    def test_mesa_boundaries(self):
+        """A patch outside of Freedreno changes the one file it is listed with."""
+        self.assertEqual(MESA_FILES, {
+            'android-extension-names.patch': 'src/vulkan/util/vk_extensions_gen.py',
+            'android-shader-cache.patch': 'src/util/disk_cache_os.c',
+            'mesa-logic-op.patch': 'src/vulkan/runtime/vk_graphics_state.c'})
+        for name, key in MESA_FILES.items():
+            with self.subTest(name):
+                self.check_boundary(name, key)
+
+    def check_boundary(self, name, key):
         text = (ROOT / 'patches' / name).read_text()
-        for data in (text.replace(key, 'src/vulkan/util/vk_extensions.py'),
-                     text.replace(key, 'src/vulkan/util/../util/vk_extensions_gen.py'),
+        folder, file = key.rsplit('/', 1)
+        for data in (text.replace(key, folder + '/other.py'),
+                     text.replace(key, folder + '/../' + folder.rsplit('/', 1)[1] + '/' + file),
                      text.replace('a/' + key, 'a/src/freedreno/a.c', 1),
                      text.replace('+++ b/' + key, '+++ b/src/freedreno/b.c')):
             with self.assertRaises(ValueError):

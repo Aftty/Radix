@@ -8,6 +8,7 @@ nothing about the picture, speed or the KGSL backend.
 
 usage: python3 tests/test_driver.py MESA_DIR [BUILD_DIR]
 """
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import gzip
 import struct
@@ -22,11 +23,13 @@ from scripts import android
 
 HERE = Path(__file__).with_name('driver')
 CHIPS = {'A840': 'ffff44050A31', 'A840 2-slice': 'ffff44050A21',
-         'A830': '44050001', 'A740': '43050a01', 'A630': '6030001'}
+         'A830': '44050001', 'A750': '43051401', 'A740': '43050a01',
+         'A730': '07030001', 'A630': '6030001'}
 # Device creation and a color/depth/color sequence for the remaining IDs.
 EXTRA = {'A810': '44010000', 'A812': '44010200', 'A825': '44030000',
          'A829 A00': '44030a00', 'A829 A20': '44030a20', 'A829 fuse': 'ffff44030a00',
-         'A830 rev0': '44050000', 'A831': '44050100'}
+         'A830 rev0': '44050000', 'A831': '44050100', 'A725': '07030002',
+         'A735': 'ffff43030E01', 'A720': '43020000'}
 LIBRARY = 'src/freedreno/vulkan/libvulkan_freedreno.so'
 SHIM = 'src/freedreno/drm-shim/libfreedreno_noop_drm_shim.so'
 DUMP = 'src/freedreno/decode/cffdump'
@@ -38,6 +41,7 @@ SHADERS = [('full.vert', 'full.vert', ()), ('color.frag', 'color.frag', ()),
            ('sets039.comp', 'sets.comp', ('A=0', 'B=3', 'C=9', 'D=4')),
            ('sets1.vert', 'sets.vert', ('B=1',)), ('sets9.vert', 'sets.vert', ('B=9',)),
            ('sets0.frag', 'sets.frag', ('A=0',)),
+           *((n, n, ()) for n in ('quirk-sample.vert', 'quirk-branch.vert', 'quirk-constants.vert', 'quirk.frag')),
            *((f'wrap{n}.comp', 'wrap.comp', (f'TYPE={t}', f'INDEX={i}', f'MEMBER={m}'))
              for n, t, i, m in (('4', 'uint', '0x40000003u', ''), ('12', 'Three', '0x15555556u', '.a'),
                                 ('64', 'uint64_t', '0x20000001u', ''), ('dyn', 'uint', 'dst.value[0]', '')))]
@@ -71,15 +75,16 @@ def build(mesa, out):
 
 
 class Draw(dict):
-    """Registers at a draw or dispatch, with the packets and shader
-    instructions since the previous one."""
-    def __init__(self, regs, count, packets, bases, code):
+    """Registers at a draw or dispatch, with the packets, shader instructions
+    and register writes since the previous one."""
+    def __init__(self, regs, count, packets, bases, code, writes):
         super().__init__(regs)
         self.count, self.packets, self.bases, self.code = count, packets, bases, code
+        self.writes = writes
 
 
 def parse(text):
-    regs, packets, bases, code, draws, draw = {}, [], set(), [], [], None
+    regs, packets, bases, code, writes, draws, draw = {}, [], set(), [], [], [], None
     bindless = False
     for line in text.splitlines():
         opcode = re.match(r'\s+opcode: (CP_\w+)', line)
@@ -95,19 +100,41 @@ def parse(text):
             packets.append(opcode[1])
             draw = opcode[1] if opcode[1].startswith(('CP_DRAW_', 'CP_EXEC_CS')) else None
             if draw and draw != 'CP_DRAW_INDX_OFFSET' and draw != 'CP_EXEC_CS':
-                draws.append(Draw(regs, 0, packets, bases, code))
-                packets, bases, code, draw = [], set(), [], None
+                draws.append(Draw(regs, 0, packets, bases, code, writes))
+                packets, bases, code, writes, draw = [], set(), [], [], None
         elif event := re.match(r'\s+event (\w+)', line):
             packets.append(event[1])
         elif count and draw:
-            draws.append(Draw(regs, int(count[1] or count[2], 0), packets, bases, code))
-            packets, bases, code, draw = [], set(), [], None
+            draws.append(Draw(regs, int(count[1] or count[2], 0), packets, bases, code, writes))
+            packets, bases, code, writes, draw = [], set(), [], [], None
+        elif write := re.match(r'\s+write (\S+) [(]', line):
+            writes.append(write[1])
         elif reg:
             regs[reg[1]] = reg[2]
         elif re.match(r'\s+:\d:', line):
             code.append(line.partition('] ')[2])
             bases |= {int(n) for n in re.findall(r'[.]base(\d)', line)}
     return draws
+
+
+def threads(text):
+    """Every register write with the command processor threads that do it."""
+    thread, skipped, first, writes = 'BOTH', 0, False, []
+    for line in text.splitlines():
+        if m := re.search(r'[{] THREAD = CP_SET_THREAD_(\w+) [}]', line):
+            thread = m[1]
+        elif re.search(r'[{] MODE = THREAD_MODE [|] BR [}]', line):
+            first = True        # The size and the packet itself follow.
+        elif first and (m := re.search(r'[{] DWORDS = (\d+) [}]', line)):
+            skipped = int(m[1])
+        elif m := re.match(r'\s+write (\S+) [(](\w+)[)]', line):
+            writes.append((m[1], int(m[2], 16), 'BR' if skipped else thread))
+        elif m := re.match(r'[0-9a-f]{16}:\s+[0-9a-f]{4}:((?: [0-9a-f]{8})+)', line):
+            if first:
+                first = False
+            elif skipped:
+                skipped = max(0, skipped - len(m[1].split()))
+    return writes
 
 
 class Runner:
@@ -124,7 +151,7 @@ class Runner:
         subprocess.run(['c++', '-std=c++17', '-O1', '-Wall', '-I', mesa / 'include',
                         HERE / 'driver.cc', '-o', self.exe, '-ldl', '-rdynamic'], check=True)
 
-    def __call__(self, scenario, chip, dump=True, memory=None, **env):
+    def __call__(self, scenario, chip, dump=True, memory=None, texts=None, **env):
         with tempfile.TemporaryDirectory(dir=self.tmp) as out:
             env = dict(os.environ, FD_CHIP_ID=(CHIPS | EXTRA)[chip], MESA_SHADER_CACHE_DISABLE='true',
                        FD_RD_DUMP='enable' if dump else '', FD_RD_DUMP_PATH=out, LD_PRELOAD=str(self.build / SHIM), **env)
@@ -137,6 +164,8 @@ class Runner:
                                       capture_output=True).stdout.decode(errors='replace')
                 if memory is not None:
                     memory.update(rd_buffers(rd))
+                if texts is not None:
+                    texts.append(text)
                 draws += parse(text)
         return draws, run.stdout
 
@@ -333,17 +362,13 @@ def bindings(run, chip):
         output = run('bindings-' + mode, chip, dump=False, TU_DEBUG='sysmem', **env)[1]
         return int(re.search(r'^extra (\d+)$', output, re.M)[1])
 
-    a840 = chip.startswith('A840')
     for mode in ('vb', 'ds'):
         before = growth(mode, TU_A840_BATCH_BINDINGS='0')
         after = growth(mode)
         forced = growth(mode, TU_A840_BATCH_BINDINGS='1')
         print(f'  {chip} {mode}: added live BO bytes {before} -> {after} (forced {forced})')
-        check(after == forced and (after < before if a840 else after == before),
-              f'{chip} {mode}: unexpected batching scope or allocation count')
+        check(after == forced and after < before, f'{chip} {mode}: binding calls are not batched')
 
-    if not a840:
-        return
     # BO capacity grows in steps. A smaller table footprint need not cross
     # an allocation boundary at every draw count.
     before = growth('ds-long', TU_A840_BATCH_BINDINGS='0')
@@ -391,24 +416,141 @@ def bindings(run, chip):
             descriptors(cs[3], 'CS', 2816, 3072)
 
 
-CHECKS = [extensions, bindings, blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]
+def bindless(run, chip):
+    """A8xx has no bindless bits in SP_UPDATE_CNTL. It has registers of their own."""
+    def invalidated(draw, stage, where):
+        if chip.startswith('A8'):
+            check(f'SP_{stage}_BINDLESS_INVALIDATE' in draw.writes,
+                  f'{chip} {where}: stale {stage} descriptors')
+        else:
+            check(f'SP_{stage}_BINDLESS_INVALIDATE' not in draw.writes, f'{chip} {where}: A8xx register')
+
+    for d in [d for d in run('sets-compute', chip)[0] if 'CP_EXEC_CS' in d.packets]:
+        invalidated(d, 'CS', f'dispatch {d.count}')
+    texts = []
+    draws = run('sets-graphics', chip, texts=texts)[0]
+    # The descriptor state follows its base address in the same draw state.
+    for d in app_draws(draws).values():
+        check('SP_GFX_BINDLESS_BASE[0].DESCRIPTOR' in d.writes, f'{chip}: no descriptors')
+        later = d.writes[d.writes.index('SP_GFX_BINDLESS_BASE[0].DESCRIPTOR'):]
+        d.writes[:] = later[:later.index('SP_UPDATE_CNTL') + 3]
+        invalidated(d, 'GFX', 'draw')
+    # Before anything else in a command buffer.
+    start = [w for w, _, _ in threads(texts[0])][:4]
+    check(('SP_GFX_BINDLESS_INVALIDATE' in start and 'SP_CS_BINDLESS_INVALIDATE' in start) ==
+          chip.startswith('A8'), f'{chip}: command buffer starts with {start}')
+    copy = run('copy-3d', chip)[0]
+    check(len(copy) == 1, f'{chip}: no 3D copy')
+    writes = copy[0].writes
+    last = len(writes) - writes[::-1].index('SP_UPDATE_CNTL')
+    copy[0].writes = writes[last:last + 2]
+    invalidated(copy[0], 'GFX', '3D copy')
+
+
+def render_thread(run, chip):
+    """The binning thread of A7xx has no access to the render backend at 0x8e00."""
+    if not chip.startswith('A7'):
+        return
+    texts = []
+    run('blend-control', chip, texts=texts)
+    backend = [(name, thread) for text in texts for name, reg, thread in threads(text)
+               if 0x8e00 <= reg < 0x8f00]
+    check(len([1 for name, _ in backend if name == 'RB_CCU_CNTL']) >= 2, f'{chip}: RB_CCU_CNTL is missing')
+    wrong = sorted({name for name, thread in backend if thread != 'BR'})
+    check(not wrong, f'{chip}: {wrong} written by the binning thread')
+
+
+def quirks(run, chip):
+    """Shader compiler workarounds for A7xx."""
+    def stages(name):
+        draw = app_draws(run('quirk-' + name, chip)[0])[3]
+        ends = [i for i, c in enumerate(draw.code) if c.strip() == 'end']
+        vertex = draw.code[:ends[0]]
+        return draw, vertex, draw.code[ends[-2] if len(ends) > 1 else 0:]
+
+    gen1 = chip == 'A730'
+    draw, vertex, _ = stages('sample')
+    dummy = [c for c in vertex if re.search(r'sam[.]\S* \S*r63[.]x', c)]
+    if chip.startswith('A7'):
+        check(bool(dummy) != gen1, f'{chip}: descriptor prefetch in a vertex shader {dummy}')
+        alias = [re.search(r'alias[.]tex\S* h?r(\d+)', c) for c in draw.code]
+        alias = [int(m[1]) for m in alias if m]
+        check(alias and (min(alias) >= 40) == gen1, f'{chip}: alias registers {sorted(set(alias))}')
+    draw, vertex, _ = stages('branch')
+    check(any(re.search(r'br !?p0', c) for c in vertex), f'{chip}: no branch in {vertex}')
+    early = 'EARLYPREAMBLE' in draw['SP_VS_CNTL_0']
+    if chip.startswith('A7'):
+        check(early != gen1, f'{chip}: early preamble with a branch {early}')
+    draw, vertex, _ = stages('constants')
+    check(int(re.search(r'CONSTLEN = (\d+)', draw['SP_VS_CONST_CONFIG'])[1]) > 256, f'{chip}: constants')
+    if chip.startswith('A7'):
+        check('EARLYPREAMBLE' not in draw['SP_VS_CNTL_0'],
+              f'{chip}: early preamble with more than 256 constants')
+
+
+def images(run, chip):
+    def info(mode):
+        return app_draws(run('mutable-' + mode, chip)[0])[3]['RB_MRT[0].BUF_INFO']
+
+    check('MUTABLEEN' not in info('srgb'), f'{chip}: UNORM and SRGB share their compression')
+    if chip == 'A750':
+        value = info('int')
+        check('MUTABLEEN' in value and 'LOSSLESSCOMPEN' in value, f'{chip}: integer views {value}')
+    if chip.startswith('A8'):
+        out = run('nv12', chip, dump=False)[1]
+        words = [int(w, 16) for w in re.search(r'^descriptor (.*)$', out, re.M)[1].split()]
+        # A8XX_TEX_MEMOBJ_4_FLAG, A8XX_TEX_MEMOBJ_5_FLAG_BUFFER_PITCH in 64 byte units.
+        # A metadata byte covers 32 x 8 pixels, rows are aligned to 64 bytes.
+        check(words[5] >> 17 & 0xff == 1, f'{chip}: NV12 metadata pitch {words[5] >> 17 & 0xff}')
+    out = run('limits', chip, dump=False)[1]
+    check('kernel allocations 0\n' in out, f'{chip}: oversized request reached the kernel')
+    check('image -2\n' in out, f'{chip}: image beyond maxResourceSize {out}')
+
+
+def setup(run, chip):
+    run('null-set-layout', chip, dump=False)
+    out = run('library-device', chip, dump=False)[1]
+    check('pipeline block 262144\n' in out, f'{chip}: {out}')
+    # A compiler property changed for testing must not reuse other binaries.
+    plain, changed = (run('wrap4', chip, dump=False, **env)[1]
+                      for env in ({}, {'FD_DEV_FEATURES': 'has_early_preamble=0'}))
+    check(plain != changed, f'{chip}: FD_DEV_FEATURES is not part of the cache key')
+
+
+CHECKS = [setup, bindless, render_thread, quirks, images, extensions, bindings, blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]
 
 
 def main(mesa, out):
     build(mesa, out)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(int(os.getenv('BUILD_JOBS', '4'))) as pool:
         run = Runner(out, Path(tmp))
         run.compile(mesa)
-        for chip in EXTRA:
+
+        def extra(chip):
             draws = app_draws(run('blend-depth', chip)[0])
             check(set(draws) == {3, 6, 9}, f'{chip}: incomplete draw sequence')
             reg = next(k for k in draws[9] if k.startswith('RB_BLEND_CONSTANT_RED'))
             check(float(draws[9][reg]) == 0.25, f'{chip}: lost blend constant')
+
+        def result(future):
+            try:
+                future.result()
+            except AssertionError as e:
+                failures.append(str(e))
+                print('FAIL', e, flush=True)
+
+        failures = []
+        for job in [pool.submit(extra, chip) for chip in EXTRA]:
+            result(job)
+        jobs = [(test, [pool.submit(test, run, chip) for chip in CHIPS]) for test in CHECKS]
+        for test, futures in jobs:
+            count = len(failures)
+            for job in futures:
+                result(job)
+            if len(failures) == count:
+                print(f'{test.__name__}: command stream checks passed on', ', '.join(CHIPS), flush=True)
+        check(not failures, f'{len(failures)} checks failed')
         print('Device creation and color/depth/color commands passed on', ', '.join(EXTRA))
-        for test in CHECKS:
-            for chip in CHIPS:
-                test(run, chip)
-            print(f'{mesa} {test.__name__}: command stream checks passed on', ', '.join(CHIPS))
 
 
 if __name__ == '__main__':

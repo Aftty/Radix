@@ -1,4 +1,4 @@
-"""Exercise the A840 lookup branches from a patched Mesa tree using deterministic test doubles.
+"""Exercise the pipeline lookup from a patched Mesa tree using deterministic test doubles.
 
 Usage: python test_lto.py path/to/work/android/mesa
 Requires Python 3.10+ and a host C++17 compiler. No GPU or Vulkan loader is used.
@@ -17,11 +17,9 @@ def between(src, start, stop):
 
 def generate(mesa):
     source = mesa / "src/freedreno/vulkan"
-    device = (source / "tu_device.cc").read_text()
     s = (source / "tu_pipeline.cc").read_text()
     mesh = "bool has_mesh = stage_infos[MESA_SHADER_MESH]" in s
     return (Path(__file__).with_name("lookup.cc.in").read_text()
-            .replace("// DEVICE", between(device, "device->a840_defer_lto_nir =", "\n"))
             .replace("// HASH", between(s, "static void\ntu_hash_stage(", "static struct tu_shader *\ntu_pipeline_cache_lookup("))
             .replace("// ARRAYS", between(s, "const struct tu_serialized_nir *nir[ARRAY_SIZE(stage_infos)]", "   nir_shader *post_link_nir"))
             .replace("// IMPORT", between(s, "   if (builder->create_flags &\n       VK_PIPELINE_CREATE_2_LINK_TIME_OPTIMIZATION_BIT_EXT)", "   if (builder->state &"))

@@ -56,7 +56,7 @@ VkDeviceSize
 
 void test_budget() {
    tu_physical_device gpu;
-   radix_init_budget(&gpu, "Adreno (TM) 840");
+   radix_init_budget(&gpu, 8);
    assert(total_reads == 1);
    const uint64_t used = 6407 * MiB;
    available = 437 * MiB;
@@ -72,19 +72,21 @@ void test_budget() {
    now += 100000000;
    assert(tu_get_budget_memory(&gpu, used) == used);
    reserve = false;
-   radix_init_budget(&gpu, "Adreno (TM) 840");
+   radix_init_budget(&gpu, 7);
    assert(tu_get_budget_memory(&gpu, used) == used + 1246 * MiB);
-   radix_init_budget(&gpu, "Adreno (TM) 830");
+   radix_init_budget(&gpu, 6);
    assert(!gpu.radix_budget_enabled && total_reads == 1);
    assert(tu_get_budget_memory(&gpu, used) == used + 1246 * MiB);
    reserve = true;
+   radix_init_budget(&gpu, 7);
+   assert(gpu.radix_budget_enabled && gpu.radix_guard_bytes == total / 8);
    total = 0;
-   radix_init_budget(&gpu, "Adreno (TM) 840");
+   radix_init_budget(&gpu, 8);
    fail_read = true;
    assert(tu_get_budget_memory(&gpu, used) == used);
    fail_read = false;
    assert(tu_get_budget_memory(&gpu, used) == used + 1246 * MiB);
-   assert(total_reads == 2);
+   assert(total_reads == 3);
    // Simultaneous readers observe a matching interval and value.
    std::thread workers[8];
    for (auto &worker : workers) worker = std::thread([&] {
@@ -121,20 +123,29 @@ void vk_memory_budget_sub(uint64_t *used, int, uint64_t size) {
 }
 static int creates, finishes;
 static bool fail_create;
+static int64_t padding;
 void tu_bo_finish(tu_device *, tu_bo *bo) {
    assert(bo);
    ++finishes;
    delete bo;
 }
-VkResult tu_bo_init_new_explicit_iova(tu_device *, int *, tu_bo **out, uint64_t,
+VkResult tu_bo_init_new_explicit_iova(tu_device *, int *, tu_bo **out, uint64_t size,
                                      int, int, int, int, int *, const char *) {
    ++creates;
    if (fail_create) return VK_ERROR_OUT_OF_HOST_MEMORY;
-   *out = new tu_bo;
+   *out = new tu_bo{size + padding};
    return VK_SUCCESS;
 }
+static uint64_t os_page_size = 4096;
+static uint64_t align64(uint64_t n, uint64_t a) { return DIV_ROUND_UP(n, a) * a; }
+struct tu_sparse_vma;
+using tu_bo_alloc_flags = int;
+VkResult
+// TRY_ADD
 VkResult
 // CHARGE
+VkResult
+// ALLOCATE
 VkResult
 // LAZY
 void
@@ -156,7 +167,8 @@ void test_heap(bool lazy, VkResult expected) {
       for (auto &t : threads)
          t = std::thread([&] { assert(tu_allocate_lazy_memory(&dev, &mem) == expected); });
       for (auto &t : threads) t.join();
-      assert(creates == 1);
+      // Without room in the heap the kernel is not asked at all.
+      assert(creates == (expected != VK_ERROR_OUT_OF_DEVICE_MEMORY));
       VkDeviceSize committed;
       tu_GetDeviceMemoryCommitment(nullptr, reinterpret_cast<VkDeviceMemory>(&mem), &committed);
       assert(committed == (expected == VK_SUCCESS ? mem.size : 0));
@@ -168,9 +180,41 @@ void test_heap(bool lazy, VkResult expected) {
    assert(gpu.used == initial + (success ? mem.size : 0));
    assert(mem.iova == (!lazy && success ? 42 : 100));
    assert((mem.bo != nullptr) == success);
-   assert(finishes == (expected == VK_ERROR_OUT_OF_DEVICE_MEMORY));
+   assert(finishes == (!lazy && expected == VK_ERROR_OUT_OF_DEVICE_MEMORY));
    _tu_destroy_memory(&dev, &mem);
-   assert(gpu.used == initial && finishes == !fail_create);
+   assert(gpu.used == initial && finishes == (success || !lazy));
+}
+
+// The kernel may round the size of a BO. Exactly its final size is charged.
+void test_rounding() {
+   for (int64_t extra : {0, 4096, -4096}) {
+      for (bool room : {true, false}) {
+         tu_physical_device gpu;
+         tu_device dev{&gpu};
+         tu_bo *bo = nullptr;
+         const uint64_t size = 16 * MiB, left = size + (room ? 4096 : 0);
+         const uint64_t initial = gpu.used = gpu.heap.size - left;
+         fail_create = false;
+         padding = extra;
+         creates = finishes = 0;
+         VkResult r = tu_alloc_heap_bo(&dev, nullptr, &bo, size - 1, 0, 0, 0, 0, nullptr, "");
+         const bool fits = room || extra <= 0;
+         assert(r == (fits ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY));
+         assert(creates == 1 && finishes == !fits && bool(bo) == fits);
+         assert(gpu.used == initial + (fits ? size + extra : 0));
+         if (bo) tu_bo_finish(&dev, bo);
+      }
+   }
+   padding = 0;
+   // Sizes that overflow when they are rounded up.
+   tu_physical_device gpu;
+   tu_device dev{&gpu};
+   tu_bo *bo = nullptr;
+   creates = 0;
+   for (uint64_t size : {UINT64_MAX, gpu.heap.size + 1})
+      assert(tu_alloc_heap_bo(&dev, nullptr, &bo, size, 0, 0, 0, 0, nullptr, "") ==
+             VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   assert(!creates && !gpu.used);
 }
 
 // The autotune fence CS starts at five dwords. Exercise the real reset
@@ -232,4 +276,5 @@ int main() {
       test_heap(lazy, VK_ERROR_OUT_OF_DEVICE_MEMORY);
    }
    test_heap(true, VK_ERROR_OUT_OF_HOST_MEMORY);
+   test_rounding();
 }

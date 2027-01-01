@@ -21,6 +21,8 @@ def generate(mesa):
             .replace("// BUDGET", function("vk_physical_device_heap_budget", vk))
             .replace("// AVAILABLE", function("radix_available_bytes"))
             .replace("// QUERY", function("tu_get_budget_memory"))
+            .replace("// TRY_ADD", function("tu_heap_try_add"))
+            .replace("// ALLOCATE", function("tu_alloc_heap_bo"))
             .replace("// CHARGE", function("tu_add_to_heap"))
             .replace("// LAZY", function("tu_allocate_lazy_memory"))
             .replace("// DESTROY", function("_tu_destroy_memory"))
