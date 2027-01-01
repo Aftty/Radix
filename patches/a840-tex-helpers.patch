@@ -72,7 +72,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     _mesa_blake3_update(&ctx, &chip_id, sizeof(chip_id));
     _mesa_blake3_update(&ctx, &device->uche_trap_base, sizeof(device->uche_trap_base));
     _mesa_blake3_update(&ctx, &device->compiler_options,
-@@ -3124,6 +3130,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -3125,6 +3131,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
           .bindless_fb_read_slot = -1,
           .storage_16bit = physical_device->info->props.storage_16bit,
           .storage_8bit = physical_device->info->props.storage_8bit,

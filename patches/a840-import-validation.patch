@@ -136,16 +136,17 @@ diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
  {
     const auto *handle = in.handle;
     const uint32_t w = ci->extent.width, h = ci->extent.height;
-@@ -1118,19 +1166,21 @@ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+@@ -1117,20 +1165,21 @@ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+        pitch != uint64_t(in.pixel_stride) * cpp || (pitch & 63))
        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
  
++   /* Without a size the import checks later. An empty buffer is invalid. */
     struct stat st;
 -   if (!fstat(handle->data[0], &st) && st.st_size > 0)
-+   if (!fstat(handle->data[0], &st)) {
-+      if (st.st_size <= 0)
-+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-       limit = st.st_size;
-+   }
+-      limit = st.st_size;
++   limit = vk_android_dma_buf_size(handle->data[0]);
++   if (!limit && !fstat(handle->data[0], &st))
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
     uint64_t candidate = modifier;
     radix_buffer m{};
 -   bool legacy = false;
@@ -163,7 +164,7 @@ diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
           if (m.fourcc != radix_fourcc(ci->format, in.hal_format) ||
               m.step != cpp * 8 || m.pitch != pitch || m.width < w ||
               m.width > pitch / cpp || m.height < h || m.height > 16384 ||
-@@ -1146,54 +1196,56 @@ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+@@ -1146,54 +1195,56 @@ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
           if ((candidate == DRM_FORMAT_MOD_QCOM_COMPRESSED && m.standard) ||
               (candidate == DRM_FORMAT_MOD_LINEAR && !m.uncompressed))
              return VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -255,7 +256,7 @@ diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
     plane.offset = offset;
     modifier = candidate;
     return VK_SUCCESS;
-@@ -1230,9 +1282,9 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
+@@ -1230,9 +1281,9 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
        return VK_ERROR_FORMAT_NOT_SUPPORTED;
     const char *source = "platform";
     uint64_t limit = 0;
@@ -268,7 +269,7 @@ diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
  
     VkImageCreateInfo local = *ci;
     if (dedicated) {
-@@ -1247,7 +1299,8 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
+@@ -1247,7 +1298,8 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
     if (rgb) {
        const auto &layout = image->layout[0];
        if (result == VK_SUCCESS &&

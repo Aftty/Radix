@@ -52,7 +52,7 @@ diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autot
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1797,6 +1797,10 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1798,6 +1798,10 @@ tu_physical_device_init(struct tu_physical_device *device,
        if (!is_kgsl(instance))
           device->dev_info.quirks.QCTDD11454083_indexed_draw_degenerate_prims = false;
  

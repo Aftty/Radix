@@ -1,7 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -4330,8 +4330,11 @@ tu_init_msrtss_attachments(struct tu_device *device,
+@@ -4333,8 +4333,11 @@ tu_init_msrtss_attachments(struct tu_device *device,
         */
        vk_image_init(&device->vk, &images[i].vk, &image_info);
  

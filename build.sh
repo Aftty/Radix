@@ -17,6 +17,8 @@ python3 tests/test_android_probe.py "$work/mesa" "$work/radix-probe"
 # flex, bison and glslangValidator.
 python3 tests/test_driver.py "$work/mesa"
 python3 scripts/android.py "$work"
-python3 scripts/package.py "$work" "$work/out" dist
-python3 tests/check_zip.py
-python3 tests/check_zip_rejections.py
+python3 scripts/package.py "$work" "$work/out" "$work/dist"
+python3 tests/check_zip.py "$work"/dist/*.zip
+python3 tests/check_zip_rejections.py "$work"/dist/*.zip
+mkdir -p dist
+cp "$work"/dist/*.zip dist/

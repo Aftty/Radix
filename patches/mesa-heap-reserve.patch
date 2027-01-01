@@ -1,7 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -3747,24 +3747,83 @@ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
+@@ -3748,24 +3748,83 @@ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
     return tu_GetInstanceProcAddr(instance, pName);
  }
  
@@ -93,7 +93,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
  }
  
  static VkResult
-@@ -3795,9 +3854,11 @@ _tu_init_memory(struct tu_device *device,
+@@ -3796,9 +3855,11 @@ _tu_init_memory(struct tu_device *device,
        if (result != VK_SUCCESS)
           mtx_destroy(&mem->lazy_mutex);
     } else {
@@ -106,7 +106,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     }
  
     return result;
-@@ -3830,15 +3891,6 @@ tu_create_memory(struct tu_device *device,
+@@ -3831,15 +3892,6 @@ tu_create_memory(struct tu_device *device,
        return result;
     }
  
@@ -122,7 +122,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     *mem_out = mem;
     return VK_SUCCESS;
  }
-@@ -3924,12 +3976,6 @@ tu_AllocateMemory(VkDevice _device,
+@@ -3925,12 +3977,6 @@ tu_AllocateMemory(VkDevice _device,
  
     assert(pAllocateInfo->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
  
@@ -135,7 +135,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     mem = static_cast<struct tu_device_memory *>(vk_device_memory_create(
        &device->vk, pAllocateInfo, pAllocator, sizeof(*mem)));
     if (mem == NULL)
-@@ -3974,6 +4020,8 @@ tu_AllocateMemory(VkDevice _device,
+@@ -3975,6 +4021,8 @@ tu_AllocateMemory(VkDevice _device,
        result =
           tu_bo_init_dmabuf(device, &mem->bo, pAllocateInfo->allocationSize,
                             alignment, alloc_flags, fd_info->fd);
@@ -144,7 +144,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     } else if (mem->vk.ahardware_buffer) {
  #ifdef VK_USE_PLATFORM_ANDROID_KHR
        const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
-@@ -3985,6 +4033,8 @@ tu_AllocateMemory(VkDevice _device,
+@@ -3986,6 +4034,8 @@ tu_AllocateMemory(VkDevice _device,
        } else {
           result = tu_bo_init_dmabuf(device, &mem->bo, size, alignment,
                                      alloc_flags, handle->data[0]);
@@ -153,7 +153,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
        }
  #else
        result = VK_ERROR_FEATURE_NOT_PRESENT;
-@@ -4025,9 +4075,6 @@ tu_AllocateMemory(VkDevice _device,
+@@ -4026,9 +4076,6 @@ tu_AllocateMemory(VkDevice _device,
                                 name);
     }
  
@@ -163,7 +163,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     if (result != VK_SUCCESS) {
        vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
        tu_memory_emit_report(device, /* mem */ NULL, pAllocateInfo, result);
-@@ -4109,14 +4156,8 @@ tu_allocate_lazy_memory(struct tu_device *dev,
+@@ -4110,14 +4157,8 @@ tu_allocate_lazy_memory(struct tu_device *dev,
           snprintf(name, ARRAY_SIZE(name), "lazy vkAlloc(%ldkb)",
                    static_cast<long>(DIV_ROUND_UP(mem->size, 1024)));
        result =

@@ -2,6 +2,7 @@
 """Check that a valid ZIP checksum cannot hide a mismatched build or ELF."""
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 import zipfile
@@ -9,10 +10,13 @@ import zipfile
 from check_zip import LIB, root, verify_zip
 
 
+package = None
+
+
 class ReleaseZip(unittest.TestCase):
     def test_reject_modified_payloads(self):
         version = (root / 'VERSION').read_text().strip()
-        source = root / 'dist' / f'Radix-v{version}-Android.zip'
+        source = package or root / 'dist' / f'Radix-v{version}-Android.zip'
         with zipfile.ZipFile(source) as archive:
             files = {name: archive.read(name) for name in archive.namelist()}
         info = (' / Radix ' + version + '\0').encode()
@@ -41,4 +45,5 @@ class ReleaseZip(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    package = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else None
     unittest.main()

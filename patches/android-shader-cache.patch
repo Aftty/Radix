@@ -18,7 +18,7 @@ diff --git a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
 -#if defined(SHADER_CACHE_DISABLE_BY_DEFAULT) || DETECT_OS_ANDROID
 +#if DETECT_OS_ANDROID
 +   const char *dir = os_get_option_secure("MESA_SHADER_CACHE_DIR");
-+   if (!dir || !*dir)
++   if (!dir)
 +      dir = os_get_option_secure("XDG_CACHE_HOME");
 +   bool disable_by_default = !dir || !*dir;
 +#elif defined(SHADER_CACHE_DISABLE_BY_DEFAULT)

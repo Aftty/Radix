@@ -48,6 +48,7 @@ int main(void)
    expect(!android, "XDG_CACHE_HOME", "", NULL);
    expect(true, NULL, NULL, "false");
    /* The path comes from the first variable that is set, even to nothing. */
+   unsetenv("MESA_SHADER_CACHE_DISABLE");
    setenv("MESA_SHADER_CACHE_DIR", "", 1);
    setenv("XDG_CACHE_HOME", "/data/cache", 1);
    if (android && disk_cache_enabled()) {

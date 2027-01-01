@@ -9,7 +9,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
  #include "util/u_atomic.h"
  #include "util/u_debug.h"
  #include "util/u_process.h"
-@@ -1713,6 +1714,21 @@ static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
+@@ -1713,6 +1714,22 @@ static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
     .minImageTransferGranularity = { 1, 1, 1 },
  };
  
@@ -20,6 +20,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 +   device->radix_budget_sample = 0;
 +   device->radix_guard_bytes = 0;
 +   if (!device->radix_budget_enabled ||
++       /* The name of the option dates from when only A840 used this. */
 +       !debug_get_bool_option("TU_A840_BUDGET_RESERVE", true))
 +      return;
 +
@@ -31,7 +32,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
  VkResult
  tu_physical_device_init(struct tu_physical_device *device,
                          struct tu_instance *instance)
-@@ -1727,6 +1743,8 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1727,6 +1744,8 @@ tu_physical_device_init(struct tu_physical_device *device,
                                 device->dev_id.chip_id, device->dev_id.gpu_id);
     }
  
@@ -40,7 +41,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     const struct fd_dev_info info = fd_dev_info(&device->dev_id);
     assert(info.chip);
  
-@@ -2177,20 +2195,38 @@ tu_get_system_heap_size(struct tu_physical_device *physical_device)
+@@ -2177,20 +2196,38 @@ tu_get_system_heap_size(struct tu_physical_device *physical_device)
     return available_ram;
  }
  

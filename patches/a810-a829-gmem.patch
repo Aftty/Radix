@@ -60,7 +60,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
  static bool
  radix_split_app(const char *gpu, const char *app, bool enabled)
  {
-@@ -1774,6 +1808,16 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1775,6 +1809,16 @@ tu_physical_device_init(struct tu_physical_device *device,
     const struct fd_dev_info info = fd_dev_info(&device->dev_id);
     assert(info.chip);
  
@@ -92,7 +92,7 @@ diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
 --- a/src/freedreno/vulkan/tu_knl_kgsl.cc
 +++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
-@@ -2177,6 +2177,7 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+@@ -2187,6 +2187,7 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
        ((info.chip_id >>  8) & 0xff);
     device->dev_id.chip_id = info.chip_id;
     fd_dev_check_gmem_size(&device->dev_id, info.gmem_sizebytes);

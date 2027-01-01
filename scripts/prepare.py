@@ -110,7 +110,7 @@ def patch_targets(name, data):
         freedreno = len(path.parts) > 2 and path.parts[:2] == ('src', 'freedreno')
         if (path in targets or path.as_posix() != key or path.is_absolute() or
                 any(part.startswith('.') for part in path.parts) or
-                not (freedreno or key in ANDROID_FILES or MESA_FILES.get(name) == key)):
+                not (key == MESA_FILES[name] if name in MESA_FILES else freedreno or key in ANDROID_FILES)):
             refuse('Unexpected or duplicate path ' + key)
 
         extended, marker, hunks = body.partition('\n@@ ')
@@ -194,6 +194,25 @@ def reverse(patched, pristine, patches, touched):
                 raise ValueError(f'Patch reversal mismatch for {path}')
 
 
+def check_untouched(patched, pristine, touched):
+    """Compare every file that no patch names with upstream."""
+    def files(root):
+        # Git, Python and Meson add these while the driver is prepared and built.
+        names = {f.relative_to(root) for f in root.rglob('*') if f.is_symlink() or not f.is_dir()}
+        return {n for n in names if n not in touched and n.parts[0] != '.git' and '__pycache__' not in n.parts
+                and not (n.parts[0] == 'subprojects' and len(n.parts) > 1
+                         and (n.parts[1] in ('packagecache', '.wraplock') or n.parts[1].startswith('expat-')))}
+
+    names = files(pristine)
+    if difference := names ^ files(patched):
+        raise ValueError(f'Unexpected or missing file {min(difference)}')
+    for name in sorted(names):
+        a, b = patched / name, pristine / name
+        if (a.is_symlink() != b.is_symlink() or
+                (a.readlink() != b.readlink() if a.is_symlink() else a.read_bytes() != b.read_bytes())):
+            raise ValueError(f'Changed file {name} is not part of a patch')
+
+
 def verify_patches(work):
     """Undo overlapping patches in reverse order on copies and check origin."""
     names = read_series(ROOT / 'patches')
@@ -201,6 +220,7 @@ def verify_patches(work):
         raise ValueError('The build used an unexpected patch order')
     touched = {path for name in names
                for path in patch_targets(name, (ROOT / 'patches' / name).read_text())}
+    check_untouched(work / 'mesa', ROOT / 'sources/mesa', touched)
     reverse(work / 'mesa', ROOT / 'sources/mesa', [ROOT / 'patches' / n for n in names], touched)
     return names
 

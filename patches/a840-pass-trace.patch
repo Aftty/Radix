@@ -104,7 +104,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1890,6 +1890,10 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1891,6 +1891,10 @@ tu_physical_device_init(struct tu_physical_device *device,
        device->memory.type_count++;
     }
  

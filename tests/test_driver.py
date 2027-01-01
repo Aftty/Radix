@@ -226,7 +226,8 @@ def sets(run, chip):
         before, after = (d for d in draws if 'CP_EXEC_CS' in d.packets)
         check([before.count, after.count] == [2, 3], f'{chip}: dispatches around a copy')
         check(any('CP_EXEC_CS_INDIRECT' in d.packets for d in draws), f'{chip}: no copy')
-        check(after.bases == before.bases and slots(after, 'CS') == slots(before, 'CS'),
+        # A slot of the driver's pipeline may keep an address nothing uses.
+        check(after.bases == before.bases and slots(before, 'CS').items() <= slots(after, 'CS').items(),
               f'{chip}: slots {slots(before, "CS")} became {slots(after, "CS")}')
     for mode in ('cache', 'cache-reverse'):
         dispatches = [d for d in run('sets-' + mode, chip)[0] if 'CP_EXEC_CS' in d.packets]

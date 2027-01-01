@@ -1,7 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -3625,15 +3625,22 @@ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
+@@ -3626,15 +3626,22 @@ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
  }
  
  static VkResult
@@ -25,7 +25,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     return VK_SUCCESS;
  }
  
-@@ -3651,7 +3658,9 @@ _tu_init_memory(struct tu_device *device,
+@@ -3652,7 +3659,9 @@ _tu_init_memory(struct tu_device *device,
  
     if (mem_property & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) {
        mem->lazy = true;
@@ -36,7 +36,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
        enum tu_sparse_vma_flags sparse_flags =
           (alloc_flags & TU_BO_ALLOC_REPLAYABLE) ?
           TU_SPARSE_VMA_REPLAYABLE : TU_SPARSE_VMA_NONE;
-@@ -3660,6 +3669,8 @@ _tu_init_memory(struct tu_device *device,
+@@ -3661,6 +3670,8 @@ _tu_init_memory(struct tu_device *device,
                                    sparse_flags,
                                    size, align,
                                    client_address);
@@ -45,7 +45,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     } else {
        result = tu_bo_init_new_explicit_iova(
           device, &mem->vk.base, &mem->bo, size, align,
-@@ -3697,8 +3708,7 @@ tu_create_memory(struct tu_device *device,
+@@ -3698,8 +3709,7 @@ tu_create_memory(struct tu_device *device,
     }
  
     if (!mem->lazy) {
@@ -55,7 +55,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
  
        if (result != VK_SUCCESS) {
           vk_object_free(&device->vk, NULL, mem);
-@@ -3841,10 +3851,6 @@ tu_AllocateMemory(VkDevice _device,
+@@ -3842,10 +3852,6 @@ tu_AllocateMemory(VkDevice _device,
        result =
           tu_bo_init_dmabuf(device, &mem->bo, pAllocateInfo->allocationSize,
                             alignment, alloc_flags, fd_info->fd);
@@ -66,7 +66,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     } else if (mem->vk.ahardware_buffer) {
  #ifdef VK_USE_PLATFORM_ANDROID_KHR
        const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
-@@ -3891,10 +3897,8 @@ tu_AllocateMemory(VkDevice _device,
+@@ -3892,10 +3898,8 @@ tu_AllocateMemory(VkDevice _device,
                                 name);
     }
  
@@ -79,7 +79,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
  
     if (result != VK_SUCCESS) {
        vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
-@@ -3918,31 +3922,44 @@ tu_AllocateMemory(VkDevice _device,
+@@ -3919,31 +3923,44 @@ tu_AllocateMemory(VkDevice _device,
        result = vk_android_get_ahb_layout(mem->vk.ahardware_buffer, &eci,
                                           a_plane_layouts, TU_MAX_PLANE_COUNT);
        if (result != VK_SUCCESS) {
@@ -128,7 +128,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     TU_RMV(heap_create, device, pAllocateInfo, mem);
  
     tu_memory_emit_report(device, mem, pAllocateInfo, VK_SUCCESS);
-@@ -3958,16 +3975,14 @@ tu_allocate_lazy_memory(struct tu_device *dev,
+@@ -3959,16 +3976,14 @@ tu_allocate_lazy_memory(struct tu_device *dev,
  {
     assert(mem->lazy);
  
@@ -151,7 +151,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
        char name[64] = "lazy vkAlloc()";
        if (dev->bo_sizes)
           snprintf(name, ARRAY_SIZE(name), "lazy vkAlloc(%ldkb)",
-@@ -3977,24 +3992,14 @@ tu_allocate_lazy_memory(struct tu_device *dev,
+@@ -3978,24 +3993,14 @@ tu_allocate_lazy_memory(struct tu_device *dev,
                                        &mem->bo, mem->size, 0, 0, 0,
                                        TU_BO_ALLOC_NO_FLAGS,
                                        &mem->lazy_vma, name);
@@ -181,7 +181,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     return result;
  }
  
-@@ -4104,7 +4109,9 @@ tu_GetDeviceMemoryCommitment(VkDevice device,
+@@ -4105,7 +4110,9 @@ tu_GetDeviceMemoryCommitment(VkDevice device,
                               VkDeviceSize *pCommittedMemoryInBytes)
  {
     VK_FROM_HANDLE(tu_device_memory, memory, _memory);
@@ -192,6 +192,18 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
  }
  
  static VkResult
+@@ -4125,8 +4132,10 @@ tu_get_msrtss_temporary(struct tu_device *dev,
+       return VK_SUCCESS;
+    }
+ 
+-   if (*msrtss_temporary)
++   if (*msrtss_temporary) {
+       tu_destroy_memory(dev, *msrtss_temporary);
++      *msrtss_temporary = NULL;
++   }
+ 
+    struct tu_device_memory *mem;
+    VkResult result =
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
@@ -204,3 +216,33 @@ diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
     struct tu_sparse_vma lazy_vma;
     mtx_t lazy_mutex;
  
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -412,6 +412,8 @@ kgsl_bo_init(struct tu_device *dev,
+ 
+    if (lazy_vma) {
+       result = kgsl_sparse_vma_map(dev, lazy_vma, bo, 0);
++      if (result != VK_SUCCESS)
++         kgsl_bo_finish(dev, bo);
+    } else if (flags & TU_BO_ALLOC_REPLAYABLE) {
+       result = kgsl_bo_user_map(dev, bo, client_iova);
+    }
+@@ -628,8 +630,16 @@ kgsl_sparse_vma_init(struct tu_device *dev,
+       ret = safe_ioctl(dev->physical_device->local_fd,
+                        IOCTL_KGSL_GPUMEM_GET_INFO, &info);
+       if (ret) {
++         const int error = errno;
++         struct kgsl_gpuobj_free free_req = {
++            .id = req.id,
++         };
++
++         memset(bo, 0, sizeof(*bo));
++         safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUOBJ_FREE, &free_req);
++
+          return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+-                          "GPUMEM_GET_INFO failed (%s)", strerror(errno));
++                          "GPUMEM_GET_INFO failed (%s)", strerror(error));
+       }
+ 
+       bo->iova = info.gpuaddr;

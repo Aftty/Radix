@@ -183,7 +183,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1819,6 +1819,9 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1820,6 +1820,9 @@ tu_physical_device_init(struct tu_physical_device *device,
                                    "Invalid KGSL GMEM capacity for %s", fd_name);
        device->radix_short_gmem_sysmem = policy > 0;
     }

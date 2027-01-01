@@ -123,7 +123,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
  static void
  radix_init_budget(struct tu_physical_device *device, unsigned gen)
  {
-@@ -1758,6 +1767,9 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1759,6 +1768,9 @@ tu_physical_device_init(struct tu_physical_device *device,
     }
  
     radix_init_budget(device, fd_dev_gen(&device->dev_id));

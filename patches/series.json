@@ -32,7 +32,7 @@
     "targets": [
       "android"
     ],
-    "summary": "Balance heap charges and BO ownership on allocation failure, including lazy and Android imports"
+    "summary": "Balance heap charges and BO ownership on allocation failure, including lazy and Android imports. Free KGSL memory whose mapping fails and forget an MSRTSS attachment which could not grow."
   },
   {
     "file": "a840-lrz-culled-face.patch",
@@ -144,7 +144,7 @@
     "targets": [
       "android"
     ],
-    "summary": "Reprobe Mapper 5 on imports, validate FourCC and the msm8998 handle, and distinguish uncompressed tiling from LINEAR."
+    "summary": "Reprobe Mapper 5 on imports, validate FourCC and the msm8998 handle, and distinguish uncompressed tiling from LINEAR. Sizes which only lseek() reports are accepted."
   },
   {
     "file": "a8xx-ids.patch",
@@ -186,7 +186,7 @@
     "targets": [
       "android"
     ],
-    "summary": "Give empty descriptor sets no hardware slot in layouts beyond the limit, reject layouts that do not fit, and keep the sets of independent libraries when linking"
+    "summary": "Give empty descriptor sets no hardware slot in layouts beyond the limit, reject layouts that do not fit, and keep the sets of independent libraries when linking. Acceleration structure commands restore the slots of the application."
   },
   {
     "file": "tu-cs-reclaim.patch",
