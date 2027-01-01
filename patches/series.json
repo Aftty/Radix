@@ -243,5 +243,12 @@
       "android"
     ],
     "summary": "Batch A840 vertex buffer and dynamic descriptor uploads until the next draw or dispatch"
+  },
+  {
+    "file": "a840-cpu-linear.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Import an A840 AHB with CPU access and no layout metadata as linear instead of assuming UBWC"
   }
 ]

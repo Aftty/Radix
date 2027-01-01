@@ -11,7 +11,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 PIN = json.loads((ROOT / 'upstream.json').read_text())
 LIB = 'libvulkan_freedreno.so'
-OPTIONS = {'platforms': 'android', 'platform-sdk-version': '34', 'android-stub': 'true',
+# android-strict limits the extensions to those that the CTS of the SDK version
+# knows. DXVK and VKD3D-Proton need newer ones, which Turnip supports.
+OPTIONS = {'platforms': 'android', 'platform-sdk-version': '34',
+           'android-strict': 'false', 'android-stub': 'true',
            'android-libbacktrace': 'disabled', 'vulkan-drivers': 'freedreno',
            'freedreno-kmds': 'kgsl', 'gallium-drivers': '', 'video-codecs': '',
            'vulkan-beta': 'true', 'egl': 'disabled', 'b_ndebug': 'true'}

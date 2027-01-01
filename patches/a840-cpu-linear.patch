@@ -1,0 +1,122 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -4073,7 +4073,9 @@ tu_AllocateMemory(VkDevice _device,
+       } else {
+          result = tu_radix_android_layout(device, mem->image, &local,
+                                          AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer),
+-                                         desc.format, desc.stride, true);
++                                         desc.format, desc.stride, true,
++                                         desc.usage & (AHARDWAREBUFFER_USAGE_CPU_READ_MASK |
++                                                       AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK));
+       }
+       if (result == VK_SUCCESS && mem->image->total_size > mem->bo->size)
+          result = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -1122,14 +1122,18 @@ radix_rgb(const VkImageCreateInfo *ci, int hal)
+ static VkResult
+ radix_legacy(const VkImageCreateInfo *ci, const u_gralloc_buffer_handle &in,
+              uint64_t offset, uint64_t &limit, uint64_t &modifier,
+-             const char *&source)
++             const char *&source, bool cpu_access)
+ {
+    const auto *h = in.handle;
+    if (h->numFds != 2 || !h->numInts || h->data[2] != 0x676d736d)
+       return VK_SUCCESS;
+    source = "gmsm-8998";
++   /* Of another revision only the flags are at a known place. That is not
++    * enough to choose a layout, only to find out that the UBWC flag does not
++    * agree with CPU access. */
+    if (h->numInts != 21)
+-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++      return cpu_access && h->numInts > 1 && !(h->data[3] & (1u << 27)) ?
++             VK_SUCCESS : VK_ERROR_INVALID_EXTERNAL_HANDLE;
+ 
+    const int *words = h->data + 2;
+    const uint32_t flags = words[1], size = words[2];
+@@ -1152,7 +1156,7 @@ static VkResult
+ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+              const u_gralloc_buffer_handle &in, uint64_t &modifier,
+              VkSubresourceLayout &plane, const char *&source, uint64_t &limit,
+-             bool &uncompressed)
++             bool &uncompressed, bool cpu_access)
+ {
+    const auto *handle = in.handle;
+    const uint32_t w = ci->extent.width, h = ci->extent.height;
+@@ -1202,7 +1206,8 @@ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+             return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+          uncompressed = m.uncompressed;
+       } else {
+-         VkResult result = radix_legacy(ci, in, offset, limit, candidate, source);
++         VkResult result = radix_legacy(ci, in, offset, limit, candidate, source,
++                                        cpu_access);
+          if (result != VK_SUCCESS)
+             return result;
+       }
+@@ -1211,6 +1216,14 @@ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+        (candidate == DRM_FORMAT_MOD_INVALID && offset))
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+ 
++   /* AHardwareBuffer_lock returns rows of pixels, and gralloc allocates a
++    * buffer with CPU usage to match. The default for an unknown layout is
++    * UBWC, which would be wrong or not even fit. Metadata has priority. */
++   if (candidate == DRM_FORMAT_MOD_INVALID && cpu_access) {
++      source = "cpu-linear";
++      candidate = DRM_FORMAT_MOD_LINEAR;
++   }
++
+    /* Single-mip, one layer, at most 16384 * 16384 * 8 pixel bytes.
+     * Check one candidate for explicit imports. For an unknown layout
+     * exclude uncompressed tiling as well before inferring LINEAR. */
+@@ -1257,7 +1270,7 @@ radix_choose(const tu_physical_device *phys, const VkImageCreateInfo *ci,
+ VkResult
+ tu_radix_android_layout(tu_device *dev, tu_image *image,
+                         const VkImageCreateInfo *ci, buffer_handle_t handle,
+-                        int hal, int stride, bool dedicated)
++                        int hal, int stride, bool dedicated, bool cpu_access)
+ {
+    const auto *phys = dev->physical_device;
+    const char *name = fd_dev_name(&phys->dev_id);
+@@ -1303,7 +1316,8 @@ tu_radix_android_layout(tu_device *dev, tu_image *image,
+    uint64_t limit = 0;
+    bool uncompressed = false;
+    if (rgb)
+-      result = radix_choose(phys, ci, in, mod, planes[0], source, limit, uncompressed);
++      result = radix_choose(phys, ci, in, mod, planes[0], source, limit, uncompressed,
++                            cpu_access);
+ 
+    VkImageCreateInfo local = *ci;
+    if (dedicated) {
+@@ -1363,7 +1377,7 @@ tu_android_get_wsi_memory(struct tu_device *dev,
+    };
+    local.pNext = &external_info;
+    result = tu_radix_android_layout(dev, img, &local, anb->handle,
+-                                    anb->format, anb->stride, false);
++                                    anb->format, anb->stride, false, false);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+@@ -1459,7 +1473,7 @@ tu_CreateImage(VkDevice _device,
+       const VkNativeBufferANDROID *anb =
+          vk_find_struct_const(pCreateInfo->pNext, NATIVE_BUFFER_ANDROID);
+       result = tu_radix_android_layout(device, image, pCreateInfo, anb->handle,
+-                                       anb->format, anb->stride, false);
++                                       anb->format, anb->stride, false, false);
+    } else
+ #endif
+    {
+diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
+--- a/src/freedreno/vulkan/tu_image.h
++++ b/src/freedreno/vulkan/tu_image.h
+@@ -84,7 +84,8 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+ VkResult
+ tu_radix_android_layout(tu_device *dev, tu_image *image,
+                         const VkImageCreateInfo *ci, buffer_handle_t handle,
+-                        int hal, int stride, bool dedicated);
++                        int hal, int stride, bool dedicated,
++                        bool cpu_access);
+ #endif
+ 
+ struct tu_image_view

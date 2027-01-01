@@ -20,6 +20,12 @@ Aftty의 Android ARM64용 Mesa Turnip Vulkan 드라이버입니다. Adreno 840�
 - **호환성** — dev.3에서 도입한 블렌드 상태 복원, 디스크립터 슬롯과 셰이더 캐시 일치 검사, 할당 실패 처리를 포함합니다. 패키지 검사에서는 최종 ZIP 안의 HMI와 정확한 드라이버 버전, 패치 순서도 대조합니다.
 - **실기기** — Galaxy S26 Ultra에서 HITMAN 화면이 정상이라는 사용자 보고는 dev.3에 해당합니다. v1.2.0과 v1.2.1의 실기기 출력과 장시간 안정성, 전력 및 스왑 변화는 미검증입니다. Adreno 810·812·825·829·830·831은 호스트에서 기기 생성까지 확인했습니다. 845·850은 등록하지 않았습니다.
 
+## v1.2.1 이후 변경 (미출시)
+
+- **DXVK·VKD3D-Proton** — Mesa의 `android-strict` 기본값 때문에 드라이버가 지원하는 확장 24개가 목록에서 빠졌습니다. 그중 `VK_KHR_load_store_op_none`, `VK_KHR_maintenance5`, `VK_KHR_maintenance6`은 DXVK 3.2.1의 필수 확장이어서 `No adapters found`로 끝났습니다. Android 빌드에서 이 필터를 끕니다.
+- **화면 버퍼** — 배치 정보가 없는 전용 AHB에 CPU 접근 용도가 있으면 UBWC로 가정하지 않고 LINEAR로 가져옵니다. Galaxy S26 Ultra의 64×64 RGBA8 버퍼(16,384바이트)가 `VK_ERROR_INVALID_EXTERNAL_HANDLE`로 거부되던 조건을 호스트에서 재현했습니다. 명시된 배치와 Mapper 5 정보가 우선하며 CPU 접근이 없는 버퍼의 판단은 그대로입니다.
+- 두 변경 모두 호스트에서 확인했습니다. 실기기 결과는 미검증입니다.
+
 ## 주요 옵션
 
 - A840에서는 드로우나 디스패치 전까지 연속으로 바뀐 정점 버퍼와 동적 디스크립터의 GPU용 표를 한 번만 만듭니다. 기본 켜짐입니다. 환경변수를 지원하는 앱에서 시작 전 `TU_A840_BATCH_BINDINGS=0`을 설정하면 dev.3과 같이 바인딩할 때마다 기록합니다.
@@ -30,7 +36,7 @@ Aftty의 Android ARM64용 Mesa Turnip Vulkan 드라이버입니다. Adreno 840�
 
 ## 빌드와 검증
 
-Mesa 27.0.0-devel `378259423449d7b45f335ae4c6b4b7d10ba61549`와 NDK r26d `26.3.11579264`를 사용합니다. [고정 입력](upstream.json)을 확인하고 원본 `sources/mesa`는 그대로 두세요. [패치 목록](patches/series.json)의 35개 패치는 작업 사본에 순서대로 적용됩니다.
+Mesa 27.0.0-devel `378259423449d7b45f335ae4c6b4b7d10ba61549`와 NDK r26d `26.3.11579264`를 사용합니다. [고정 입력](upstream.json)을 확인하고 원본 `sources/mesa`는 그대로 두세요. [패치 목록](patches/series.json)의 36개 패치는 작업 사본에 순서대로 적용됩니다.
 
 Linux x86-64에서 C/C++17 컴파일러, Git, curl, pkg-config, binutils, flex, bison, m4, glslangValidator 15.1.0, zlib·libdrm·libarchive·libxml2·Lua 5.4 개발 패키지, Python 3.10 이상과 Meson, Ninja, Mako, PyYAML, packaging이 필요합니다. lxml과 spirv-val이 있으면 추가 검사를 수행합니다.
 

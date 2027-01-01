@@ -207,6 +207,8 @@ static uint64_t ahb_usage;
 struct VkNativeBufferANDROID { const void *pNext; buffer_handle_t handle; int format, stride; };
 #define AHardwareBuffer_getNativeHandle(h) (h)
 #define AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT 0x4000
+#define AHARDWAREBUFFER_USAGE_CPU_READ_MASK 0xfull
+#define AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK 0xf0ull
 static VkResult run(int path, tu_device *device, tu_image *image, VkImageCreateInfo *pCreateInfo,
                     VkNativeBufferANDROID *anb)
 {

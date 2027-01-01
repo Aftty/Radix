@@ -42,7 +42,7 @@ def verify_elf(data):
 
 def verify_layout(data):
     markers = (b'Radix/A840 via=%s hal=%d pitch=%llu result=%s', b'AIMapper_loadIMapper',
-               b'mapper5', b'linear-only', b'gmsm-8998')
+               b'mapper5', b'linear-only', b'cpu-linear', b'gmsm-8998')
     check(all(marker in data for marker in markers), "Android layout policy missing")
 
 
