@@ -140,7 +140,19 @@ static VkResult tu_image_init(tu_device *dev, tu_image *image, const VkImageCrea
 static void *symbol(void *, const char *);
 #define dlsym symbol
 #define mesa_logi(...) do { if (false) printf(__VA_ARGS__); ++logs; } while (0)
+// Older dma-bufs report no size to fstat(), only to lseek().
+static bool no_stat_size;
+static int dma_buf_fstat(int fd, struct stat *st)
+{
+   const int result = fstat(fd, st);
+   if (no_stat_size)
+      st->st_size = 0;
+   return result;
+}
+#define fstat dma_buf_fstat
+// SIZE_HELPER
 // RADIX_LAYOUT
+#undef fstat
 #undef dlsym
 #undef mesa_logi
 
@@ -416,6 +428,10 @@ int main()
       // Tiled, uncompressed storage still fits even if UBWC does not.
       expect(unknown);
       resize(plain); expect(linear); expect(linear, 17);
+      no_stat_size = true;
+      expect(linear); expect(linear, 0, linear); reject(0, ubwc);
+      assert(lseek(fileno(file), 0, SEEK_CUR) == 13);
+      no_stat_size = false;
       resize(0); reject(0, linear);
       resize(plain - 1); reject(); reject(0, linear);
       resize(compressed + 4096);

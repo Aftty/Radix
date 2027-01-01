@@ -47,6 +47,13 @@ int main(void)
    expect(!android, "HOME", "/", NULL);
    expect(!android, "XDG_CACHE_HOME", "", NULL);
    expect(true, NULL, NULL, "false");
+   /* The path comes from the first variable that is set, even to nothing. */
+   setenv("MESA_SHADER_CACHE_DIR", "", 1);
+   setenv("XDG_CACHE_HOME", "/data/cache", 1);
+   if (android && disk_cache_enabled()) {
+      puts("FAIL cache enabled with an empty MESA_SHADER_CACHE_DIR");
+      failed = 1;
+   }
    const char *dirs[] = {"MESA_SHADER_CACHE_DIR", "XDG_CACHE_HOME"};
    for (int i = 0; i < 2; i++) {
       expect(true, dirs[i], "/data/cache", NULL);

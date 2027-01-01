@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Let each kernel call of a KGSL allocation fail and look for what is left.
+#include <vulkan/vulkan_core.h>
+#include <cassert>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <set>
+#include <map>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#define __user
+#include "msm_kgsl.h"
+
+#define TU_RMV(...) ((void)0)
+#define p_atomic_dec_zero(p) (--*(p) == 0)
+struct vk_object_base;
+enum { TU_KGSL_DMA_TYPE_DMAHEAP, TU_KGSL_DMA_TYPE_ION, TU_KGSL_DMA_TYPE_ION_LEGACY };
+struct tu_physical_device { int local_fd = -1, kgsl_dma_type = 0; };
+struct tu_device { tu_physical_device *physical_device; };
+struct tu_bo {
+   uint32_t gem_handle;
+   uint64_t size, iova;
+   void *map;
+   const char *name;
+   int32_t refcnt;
+   int shared_fd;
+   bool never_unmap;
+   vk_object_base *base;
+};
+struct tu_sparse_vma { struct { tu_bo *virtual_bo; } kgsl; };
+enum tu_bo_alloc_flags {
+   TU_BO_ALLOC_NO_FLAGS = 0, TU_BO_ALLOC_ALLOW_DUMP = 1, TU_BO_ALLOC_GPU_READ_ONLY = 2,
+   TU_BO_ALLOC_REPLAYABLE = 4, TU_BO_ALLOC_INTERNAL_RESOURCE = 8, TU_BO_ALLOC_NO_32B_ROLLOVER = 16, TU_BO_ALLOC_SHAREABLE = 32,
+};
+enum tu_sparse_vma_flags {
+   TU_SPARSE_VMA_NONE = 0, TU_SPARSE_VMA_MAP_ZERO = 1, TU_SPARSE_VMA_REPLAYABLE = 2,
+};
+static const uint64_t os_page_size = 4096;
+static std::map<uint32_t, tu_bo> bos;
+static tu_bo *tu_device_lookup_bo(tu_device *, uint32_t id) { return &bos[id]; }
+static std::set<uint32_t> live;
+static std::set<tu_bo *> named;
+static unsigned calls, fail_at;
+static VkResult vk_errorf(tu_device *, VkResult result, const char *, ...) { return result; }
+static const char *tu_debug_bos_add(tu_device *, uint64_t, const char *name) { return name; }
+static void tu_debug_bos_del(tu_device *, tu_bo *) {}
+static void tu_dump_bo_init(tu_device *, tu_bo *bo) { assert(named.insert(bo).second); }
+static void tu_dump_bo_del(tu_device *, tu_bo *bo) { named.erase(bo); }
+
+static int safe_ioctl(int, unsigned long request, void *arg)
+{
+   static uint32_t id;
+   auto release = [](uint32_t old) { assert(live.erase(old)); return 0; };
+   if (request == IOCTL_KGSL_GPUMEM_FREE_ID)
+      return release(static_cast<kgsl_gpumem_free_id *>(arg)->id);
+   if (request == IOCTL_KGSL_GPUOBJ_FREE)
+      return release(static_cast<kgsl_gpuobj_free *>(arg)->id);
+   if (++calls == fail_at) {
+      errno = ENOMEM;
+      return -1;
+   }
+   if (request == IOCTL_KGSL_GPUMEM_ALLOC_ID) {
+      auto *r = static_cast<kgsl_gpumem_alloc_id *>(arg);
+      r->mmapsize = r->size;
+      r->gpuaddr = 1 << 20;
+      live.insert(r->id = ++id);
+   } else if (request == IOCTL_KGSL_GPUOBJ_ALLOC) {
+      auto *r = static_cast<kgsl_gpuobj_alloc *>(arg);
+      r->mmapsize = r->size;
+      live.insert(r->id = ++id);
+   } else if (request == IOCTL_KGSL_GPUMEM_GET_INFO) {
+      static_cast<kgsl_gpumem_get_info *>(arg)->gpuaddr = 1 << 20;
+   } else if (request == IOCTL_KGSL_GPUOBJ_INFO) {
+      static_cast<kgsl_gpuobj_info *>(arg)->gpuaddr = 1 << 20;
+   } else {
+      assert(request == IOCTL_KGSL_GPUMEM_BIND_RANGES);
+   }
+   return 0;
+}
+#undef MAP_FAILED
+#undef MAP_SHARED
+#define MAP_FAILED ((void *)-1)
+#define MAP_SHARED 1
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 2
+#endif
+#define PROT_READ 1
+#define PROT_WRITE 2
+static void *mmap(void *at, uint64_t, int, int, int, uint64_t)
+{
+   if (++calls == fail_at) {
+      errno = ENOMEM;
+      return MAP_FAILED;
+   }
+   return at ? at : reinterpret_cast<void *>(1 << 20);
+}
+static void munmap(void *, uint64_t) {}
+static void kgsl_bo_finish(tu_device *dev, tu_bo *bo);
+// Shared memory comes from another allocator.
+template <typename... A> static VkResult bo_init_new_dmaheap(A...) { abort(); }
+template <typename... A> static VkResult bo_init_new_ion(A...) { abort(); }
+template <typename... A> static VkResult bo_init_new_ion_legacy(A...) { abort(); }
+
+// ALLOCATE
+// FINISH
+
+int main()
+{
+   tu_physical_device phys;
+   tu_device dev{&phys};
+   int failures = 0;
+   auto attempt = [&](const char *what, auto create, unsigned kernel_calls) {
+      for (fail_at = 1; fail_at <= kernel_calls + 1; ++fail_at) {
+         const auto before = live;
+         const auto before_named = named;
+         calls = 0;
+         const VkResult r = create();
+         const bool success = fail_at == kernel_calls + 1;
+         if ((r == VK_SUCCESS) != success || (!success && (live != before || named != before_named))) {
+            fprintf(stderr, "%s: call %u of %u failed, result %d, %zu kernel and %zu driver BOs left\n", what,
+                    fail_at, kernel_calls, r, live.size() - before.size(), named.size() - before_named.size());
+            ++failures;
+         }
+         for (const auto &[id, bo] : bos)
+            if (bo.gem_handle && !live.count(id)) {
+               fprintf(stderr, "%s: freed BO %u is still registered\n", what, id);
+               ++failures;
+            }
+      }
+      fail_at = 0;
+   };
+   auto memory = [&](tu_sparse_vma *vma, int flags) {
+      return [&dev, vma, flags] {
+         tu_bo *bo = nullptr;
+         return kgsl_bo_init(&dev, nullptr, &bo, 65536, 4096, 0, 0, tu_bo_alloc_flags(flags), vma, "test");
+      };
+   };
+   tu_sparse_vma vma;
+   auto sparse = [&](int flags) {
+      return [&dev, &vma, flags] {
+         uint64_t iova;
+         return kgsl_sparse_vma_init(&dev, nullptr, &vma, &iova, tu_sparse_vma_flags(flags), 65536, 4096, 0);
+      };
+   };
+   attempt("sparse", sparse(0), 2);
+   attempt("replayable sparse", sparse(TU_SPARSE_VMA_REPLAYABLE), 2);
+   attempt("memory", memory(nullptr, 0), 1);
+   attempt("32-bit memory", memory(nullptr, TU_BO_ALLOC_NO_32B_ROLLOVER), 2);
+   attempt("replayable memory", memory(nullptr, TU_BO_ALLOC_REPLAYABLE), 2);
+   attempt("lazy memory", memory(&vma, 0), 2);
+   if (failures)
+      return 1;
+   puts("KGSL allocation failures leave nothing behind");
+}

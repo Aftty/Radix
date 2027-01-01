@@ -355,6 +355,33 @@ static void sets_compute(Vk &vk)
    vk.submit({c});
 }
 
+// The driver copies acceleration structures with a compute pipeline of its own.
+// The application's pipeline and its slots for the sets have to survive that.
+static void sets_acceleration(Vk &vk)
+{
+   Sets s(vk);
+   VkPipelineLayout sparse = s.layout(12, {0, 3, 9, 4});
+   VkPipeline p = vk.compute("sets039.comp", sparse);
+   VkAccelerationStructureCreateInfoKHR ci = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
+   ci.buffer = vk.buffer(8192, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                               VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+   ci.size = 4096;
+   ci.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+   VkCopyAccelerationStructureInfoKHR copy = {VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR};
+   auto create = vk.fn<PFN_vkCreateAccelerationStructureKHR>("vkCreateAccelerationStructureKHR");
+   OK(create(vk.dev, &ci, nullptr, &copy.src));
+   ci.offset = 4096;
+   OK(create(vk.dev, &ci, nullptr, &copy.dst));
+   VkCommandBuffer c = vk.cmd();
+   vk.begin(c);
+   s.bind(c, sparse, {0, 3, 9, 4});
+   s.dispatch(c, p, 2);
+   vk.fn<PFN_vkCmdCopyAccelerationStructureKHR>("vkCmdCopyAccelerationStructureKHR")(c, &copy);
+   vk.fn<PFN_vkCmdDispatch>("vkCmdDispatch")(c, 3, 1, 1);
+   vk.end(c);
+   vk.submit({c});
+}
+
 // Slot 0 without an image, a static mask, then dynamic masks for each slot.
 static void mrt(Vk &vk)
 {
@@ -935,13 +962,16 @@ int main(int argc, char **argv)
 {
    CHECK(argc == 4);
    std::string s = argv[3];
-   Vk vk(argv[1], argv[2], s == "null-set-layout" || s == "nv12");
+   Vk vk(argv[1], argv[2], s == "null-set-layout" || s == "nv12",
+         s == "sets-acceleration");
    if (s.rfind("blend-", 0) == 0)
       blend_constants(vk, s.substr(6));
    else if (s.rfind("indirect-", 0) == 0)
       indirect(vk, s.substr(9));
    else if (s == "sets-compute")
       sets_compute(vk);
+   else if (s == "sets-acceleration")
+      sets_acceleration(vk);
    else if (s == "reclaim")
       reclaim(vk);
    else if (s == "mrt")

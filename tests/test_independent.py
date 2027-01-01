@@ -5,7 +5,8 @@ import json
 import unittest
 import tempfile
 import subprocess
-from scripts.prepare import ROOT, read_series, patch_paths, ANDROID_FILES, MESA_FILES, check_regular, patch_targets, reverse
+from scripts.prepare import (ROOT, read_series, patch_paths, ANDROID_FILES, MESA_FILES, check_regular,
+                             check_untouched, patch_targets, reverse)
 
 
 class IndependentBuild(unittest.TestCase):
@@ -102,6 +103,11 @@ class IndependentBuild(unittest.TestCase):
         for name, key in MESA_FILES.items():
             with self.subTest(name):
                 self.check_boundary(name, key)
+                text = (ROOT / 'patches' / name).read_text()
+                more = '--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-a\n+b\n'
+                for other in ('src/freedreno/a.c', 'src/vulkan/runtime/vk_android.c'):
+                    with self.assertRaises(ValueError, msg=other):
+                        patch_targets(name, text + f'diff --git a/{other} b/{other}\n' + more.format(other))
 
     def check_boundary(self, name, key):
         text = (ROOT / 'patches' / name).read_text()
@@ -150,6 +156,39 @@ class IndependentBuild(unittest.TestCase):
                 patch() + '--- a/src/vulkan/a.c\n+++ b/src/vulkan/a.c\n@@ -1 +1 @@\n-a\n+b\n'):
             with self.assertRaises(ValueError, msg=bad):
                 patch_targets('x', bad)
+
+    def test_untouched_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pristine, patched = Path(tmp) / 'pristine', Path(tmp) / 'patched'
+            for tree in (pristine, patched):
+                (tree / 'src').mkdir(parents=True)
+                (tree / 'src/a.c').write_text('a\n')
+                (tree / 'src/b.c').write_text('b\n')
+            (patched / 'src/b.c').write_text('patched\n')
+            (patched / 'src/c.h').write_text('created\n')
+            touched = {Path('src/b.c'), Path('src/c.h')}
+            # What Git, Python and Meson leave in the tree during a build.
+            for name in ('.git/config', 'src/__pycache__/x.pyc', 'subprojects/expat-2.5.0/a.c',
+                         'subprojects/packagecache/expat.zip', 'subprojects/.wraplock'):
+                (patched / name).parent.mkdir(parents=True, exist_ok=True)
+                (patched / name).write_text('')
+            check_untouched(patched, pristine, touched)
+            for name, text in (('src/a.c', 'changed\n'), ('src/a.c', None), ('src/evil.h', 'new\n'),
+                               ('subprojects/evil.wrap', 'new\n')):
+                path = patched / name
+                before = path.read_text() if path.exists() else None
+                path.unlink(missing_ok=True)
+                if text is not None:
+                    path.write_text(text)
+                with self.assertRaises(ValueError, msg=name):
+                    check_untouched(patched, pristine, touched)
+                path.unlink(missing_ok=True)
+                if before is not None:
+                    path.write_text(before)
+            (patched / 'src/a.c').unlink()
+            (patched / 'src/a.c').symlink_to(pristine / 'src/a.c')
+            with self.assertRaises(ValueError):
+                check_untouched(patched, pristine, touched)
 
     def test_reverse(self):
         with tempfile.TemporaryDirectory() as tmp:

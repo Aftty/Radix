@@ -12,6 +12,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def size_helper(android):
+    start = android.index('VkDeviceSize\nvk_android_dma_buf_size(')
+    return android[start:android.index('\n}', start)+2]
+
+
 def check_ahb_size(mesa):
     android = (mesa / 'src/vulkan/runtime/vk_android.c').read_text()
     device = (mesa / 'src/freedreno/vulkan/tu_device.cc').read_text()
@@ -20,10 +25,8 @@ def check_ahb_size(mesa):
         pos = source.index('const native_handle_t *handle = AHardwareBuffer_getNativeHandle(' + handle + ');')
         return source[source.index('\n', pos):source.index(end, pos)]
 
-    helper = 'VkDeviceSize\nvk_android_dma_buf_size('
-    start = android.find(helper)
     code = (Path(__file__).with_name('ahb_size.cc.in').read_text()
-            .replace('// SIZE_HELPER', android[start:android.index('\n}', start)+2] if start >= 0 else '')
+            .replace('// SIZE_HELPER', size_helper(android))
             .replace('// PROPERTIES', after_handle(android, 'buffer', 'VkMemoryFdPropertiesKHR fd_props'))
             .replace('// IMPORT', after_handle(device, 'mem->vk.ahardware_buffer', '#else')))
     with tempfile.TemporaryDirectory() as tmp:
@@ -65,6 +68,7 @@ def render(mesa):
     fragments = {
         'REQUEST': 'static int' + function(request, 'radix_allocate'),
         'FORMAT_MAP': '\n'.join(cases),
+        'SIZE_HELPER': size_helper(android),
         'RADIX_LAYOUT': body,
         'MODIFIER_LOGIC': between(image, '   /* Layout computation begins here */',
                                   '   /* R8G8 images have a special tiled layout'),

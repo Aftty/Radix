@@ -221,6 +221,13 @@ def sets(run, chip):
     check(reserved not in a and reserved in b, f'{chip}: dynamic descriptors')
     check(dispatches[0].bases == {0, 1, 2}, f'{chip}: shader sets {dispatches[0].bases}')
     check(dispatches[1].bases == {0, 1, 2, reserved}, f'{chip}: shader sets {dispatches[1].bases}')
+    if chip.startswith(('A74', 'A75', 'A8')):
+        draws = run('sets-acceleration', chip)[0]
+        before, after = (d for d in draws if 'CP_EXEC_CS' in d.packets)
+        check([before.count, after.count] == [2, 3], f'{chip}: dispatches around a copy')
+        check(any('CP_EXEC_CS_INDIRECT' in d.packets for d in draws), f'{chip}: no copy')
+        check(after.bases == before.bases and slots(after, 'CS') == slots(before, 'CS'),
+              f'{chip}: slots {slots(before, "CS")} became {slots(after, "CS")}')
     for mode in ('cache', 'cache-reverse'):
         dispatches = [d for d in run('sets-' + mode, chip)[0] if 'CP_EXEC_CS' in d.packets]
         check([d.count for d in dispatches] == ([2] if mode == 'cache' else [1]),

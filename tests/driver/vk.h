@@ -84,7 +84,9 @@ struct Vk {
    }
 
    // `descriptors` adds descriptor buffers, YCbCr and DRM format modifiers.
-   Vk(const char *icd, const char *shader_dir, bool descriptors = false) : shaders(shader_dir)
+   // `acceleration` adds acceleration structures, which not every GPU has.
+   Vk(const char *icd, const char *shader_dir, bool descriptors = false, bool acceleration = false)
+      : shaders(shader_dir)
    {
       void *lib = dlopen(icd, RTLD_NOW | RTLD_LOCAL);
       if (!lib) {
@@ -131,8 +133,12 @@ struct Vk {
          {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES, &f12, VK_TRUE};
       VkPhysicalDeviceDescriptorBufferFeaturesEXT db =
          {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT, &ycbcr, VK_TRUE};
+      VkPhysicalDeviceAccelerationStructureFeaturesKHR as =
+         {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &f12, VK_TRUE};
       if (descriptors)
          f13.pNext = &db;
+      if (acceleration)
+         f13.pNext = &as;
       float prio = 1;
       VkDeviceQueueCreateInfo q = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
       q.queueCount = 1;
@@ -145,6 +151,12 @@ struct Vk {
                            "VK_EXT_image_drm_format_modifier"};
       dci.enabledExtensionCount = descriptors ? 5 : 3;
       dci.ppEnabledExtensionNames = ext;
+      const char *as_ext[] = {ext[0], ext[1], ext[2], "VK_KHR_acceleration_structure",
+                              "VK_KHR_deferred_host_operations"};
+      if (acceleration) {
+         dci.enabledExtensionCount = 5;
+         dci.ppEnabledExtensionNames = as_ext;
+      }
       OK(fn<PFN_vkCreateDevice>("vkCreateDevice")(phys, &dci, nullptr, &dev));
       fn<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(dev, 0, 0, &queue);
       VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};

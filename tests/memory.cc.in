@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -22,10 +23,16 @@ struct tu_physical_device {
    tu_memory_heap heap;
    uint64_t used = 0, *memory_budget = &used;
    uint64_t radix_budget_sample = 0, radix_guard_bytes = 0;
-   bool radix_budget_enabled = false;
+   bool radix_budget_enabled = false, has_lazy_bos = true;
    int vk = 1;
 };
-struct tu_device { tu_physical_device *physical_device; bool bo_sizes = false; };
+struct tu_device_memory;
+struct tu_device {
+   tu_physical_device *physical_device;
+   bool bo_sizes = false;
+   std::mutex mutex;
+   tu_device_memory *msrtss_color_temporary = nullptr, *msrtss_depth_temporary = nullptr;
+};
 
 static uint64_t total = 11084 * MiB, available, now = 1;
 static bool reserve = true;
@@ -108,7 +115,7 @@ struct tu_device_memory {
    int32_t lazy_result = VK_NOT_READY;
    tu_sparse_vma lazy_vma;
 };
-enum tu_bo_alloc_flags { TU_BO_ALLOC_NO_FLAGS };
+enum tu_bo_alloc_flags { TU_BO_ALLOC_NO_FLAGS, TU_BO_ALLOC_INTERNAL_RESOURCE };
 void mtx_lock(std::mutex *m) { m->lock(); }
 void mtx_unlock(std::mutex *m) { m->unlock(); }
 void mtx_destroy(std::mutex *) {}
@@ -152,6 +159,47 @@ void
 // DESTROY
 void
 // COMMITTED
+
+// The temporary attachments of multisampled rendering to single-sampled images.
+// Only counts references, the memory itself is checked above.
+static std::map<tu_device_memory *, int> refs;
+tu_device_memory *tu_memory_get_ref(tu_device_memory *mem) { assert(refs[mem] > 0); ++refs[mem]; return mem; }
+void tu_destroy_memory(tu_device *, tu_device_memory *mem) { assert(refs[mem] > 0); --refs[mem]; }
+VkResult tu_create_memory(tu_device *, tu_device_memory **out, VkMemoryPropertyFlags, tu_bo_alloc_flags,
+                          uint64_t size, const char *) {
+   if (fail_create) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   *out = new tu_device_memory;
+   (*out)->size = size;
+   refs[*out] = 1;
+   return VK_SUCCESS;
+}
+VkResult
+// MSRTSS
+
+void test_msrtss() {
+   for (bool depth : {false, true}) {
+      tu_physical_device gpu;
+      tu_device dev{&gpu};
+      auto *&kept = depth ? dev.msrtss_depth_temporary : dev.msrtss_color_temporary;
+      tu_device_memory *a, *b;
+      fail_create = false;
+      assert(tu_get_msrtss_temporary(&dev, &a, MiB, depth) == VK_SUCCESS && a == kept);
+      tu_destroy_memory(&dev, a);
+      // Growing fails. The device must not keep the smaller one it gave up.
+      fail_create = true;
+      assert(tu_get_msrtss_temporary(&dev, &b, 2 * MiB, depth) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      assert(!kept || refs[kept] > 0);
+      fail_create = false;
+      assert(tu_get_msrtss_temporary(&dev, &b, MiB, depth) == VK_SUCCESS && b == kept && refs[b] == 2);
+      tu_destroy_memory(&dev, b);
+      tu_destroy_memory(&dev, kept);
+      for (auto [mem, count] : refs) {
+         assert(count == 0);
+         delete mem;
+      }
+      refs.clear();
+   }
+}
 
 void test_heap(bool lazy, VkResult expected) {
    tu_physical_device gpu;
@@ -277,4 +325,5 @@ int main() {
    }
    test_heap(true, VK_ERROR_OUT_OF_HOST_MEMORY);
    test_rounding();
+   test_msrtss();
 }
