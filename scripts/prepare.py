@@ -83,7 +83,12 @@ ANDROID_FILES = {
 }
 
 
-REGISTRY_GENERATOR = 'src/vulkan/util/vk_extensions_gen.py'
+# The only patches outside of Freedreno and ANDROID_FILES, with the one file of each.
+MESA_FILES = {
+    'android-extension-names.patch': 'src/vulkan/util/vk_extensions_gen.py',
+    'android-shader-cache.patch': 'src/util/disk_cache_os.c',
+    'mesa-logic-op.patch': 'src/vulkan/runtime/vk_graphics_state.c',
+}
 
 
 def patch_targets(name, data):
@@ -105,8 +110,7 @@ def patch_targets(name, data):
         freedreno = len(path.parts) > 2 and path.parts[:2] == ('src', 'freedreno')
         if (path in targets or path.as_posix() != key or path.is_absolute() or
                 any(part.startswith('.') for part in path.parts) or
-                not (freedreno or key in ANDROID_FILES or
-                     (name == 'android-extension-names.patch' and key == REGISTRY_GENERATOR))):
+                not (freedreno or key in ANDROID_FILES or MESA_FILES.get(name) == key)):
             refuse('Unexpected or duplicate path ' + key)
 
         extended, marker, hunks = body.partition('\n@@ ')

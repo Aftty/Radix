@@ -1,0 +1,70 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2420,6 +2420,13 @@ tu_disable_draw_states(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE;
+ }
+ 
++/* Render backend registers which the binning thread of A7XX cannot access. */
++static bool
++tu7_is_br_only_reg(uint32_t reg)
++{
++   return reg >= 0x8e00 && reg < 0x8f00;
++}
++
+ template <chip CHIP>
+ static void
+ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+@@ -2427,6 +2434,9 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+    const struct tu_physical_device *phys_dev = dev->physical_device;
+ 
+    if (CHIP == A7XX) {
++      tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(THREAD_MODE) |
++                             CP_COND_REG_EXEC_0_BR);
++
+       /* On A7XX, RB_CCU_CNTL was broken into two registers, RB_CCU_CNTL which has
+        * static properties that can be set once, this requires a WFI to take effect.
+        * While the newly introduced register RB_CCU_CACHE_CNTL has properties that may
+@@ -2448,12 +2458,23 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+          .concurrent_resolve_mode = resolve_mode,
+          .concurrent_unresolve_mode = unresolve_mode,
+       ));
++      tu_cs_emit_regs(cs, RB_UNKNOWN_8E09(CHIP, 0x7));
++
++      for (const auto &magic_reg : phys_dev->info->magic_raw) {
++         if (!magic_reg.reg)
++            break;
++         if (tu7_is_br_only_reg(magic_reg.reg))
++            tu_cs_emit_write_reg(cs, magic_reg.reg, magic_reg.value);
++      }
++      tu_cond_exec_end(cs);
+    }
+ 
+    for (size_t i = 0; i < ARRAY_SIZE(phys_dev->info->magic_raw); i++) {
+       auto magic_reg = phys_dev->info->magic_raw[i];
+       if (!magic_reg.reg)
+          break;
++      if (CHIP == A7XX && tu7_is_br_only_reg(magic_reg.reg))
++         continue;
+ 
+       uint32_t value = magic_reg.value;
+       switch(magic_reg.reg) {
+@@ -2569,18 +2590,6 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+    tu_cs_emit_regs(cs, A6XX_TPL1_GFX_BORDER_COLOR_BASE(.qword = dev->global_bo->iova + gb_offset(bcolor_builtin)));
+    tu_cs_emit_regs(cs, A6XX_TPL1_CS_BORDER_COLOR_BASE(.qword = dev->global_bo->iova + gb_offset(bcolor_builtin)));
+ 
+-   /* BR-only registers */
+-   /* non-ctx regs programmed by KMD (and blocked from UMD) on gen8+ */
+-   if (CHIP < A8XX) {
+-      if (CHIP == A7XX)
+-         tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(THREAD_MODE) |
+-                              CP_COND_REG_EXEC_0_BR);
+-      if (CHIP == A7XX) {
+-         tu_cs_emit_regs(cs, RB_UNKNOWN_8E09(CHIP, 0x7));
+-         tu_cond_exec_end(cs);
+-      }
+-   }
+-
+    if (CHIP == A7XX) {
+       tu_cs_emit_regs(cs, TPL1_BICUBIC_WEIGHTS_TABLE_REG(CHIP, 0, 0),
+                       TPL1_BICUBIC_WEIGHTS_TABLE_REG(CHIP, 1, 0x3fe05ff4),

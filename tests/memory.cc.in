@@ -97,20 +97,22 @@ void test_budget() {
 }
 
 struct tu_bo { uint64_t size = 16 * MiB, iova = 42; };
+struct vk_object_base {};
+struct tu_sparse_vma {};
 struct tu_device_memory {
-   struct { int base; } vk;
+   struct { vk_object_base base; } vk;
    bool lazy = false;
    tu_bo *bo = nullptr;
    uint64_t size = 16 * MiB, iova = 100;
    std::mutex lazy_mutex;
    int32_t lazy_result = VK_NOT_READY;
-   int lazy_vma;
+   tu_sparse_vma lazy_vma;
 };
-constexpr int TU_BO_ALLOC_NO_FLAGS = 0;
+enum tu_bo_alloc_flags { TU_BO_ALLOC_NO_FLAGS };
 void mtx_lock(std::mutex *m) { m->lock(); }
 void mtx_unlock(std::mutex *m) { m->unlock(); }
 void mtx_destroy(std::mutex *) {}
-void tu_sparse_vma_finish(tu_device *, int *) {}
+void tu_sparse_vma_finish(tu_device *, tu_sparse_vma *) {}
 VkResult vk_errorf(tu_device *, VkResult result, const char *) { return result; }
 bool vk_memory_budget_try_add(uint64_t *used, int, uint64_t size, uint64_t limit) {
    if (size > limit - *used) return false;
@@ -129,8 +131,8 @@ void tu_bo_finish(tu_device *, tu_bo *bo) {
    ++finishes;
    delete bo;
 }
-VkResult tu_bo_init_new_explicit_iova(tu_device *, int *, tu_bo **out, uint64_t size,
-                                     int, int, int, int, int *, const char *) {
+VkResult tu_bo_init_new_explicit_iova(tu_device *, vk_object_base *, tu_bo **out, uint64_t size,
+                                     int, int, int, tu_bo_alloc_flags, tu_sparse_vma *, const char *) {
    ++creates;
    if (fail_create) return VK_ERROR_OUT_OF_HOST_MEMORY;
    *out = new tu_bo{size + padding};
@@ -138,8 +140,6 @@ VkResult tu_bo_init_new_explicit_iova(tu_device *, int *, tu_bo **out, uint64_t 
 }
 static uint64_t os_page_size = 4096;
 static uint64_t align64(uint64_t n, uint64_t a) { return DIV_ROUND_UP(n, a) * a; }
-struct tu_sparse_vma;
-using tu_bo_alloc_flags = int;
 VkResult
 // TRY_ADD
 VkResult
@@ -197,7 +197,7 @@ void test_rounding() {
          fail_create = false;
          padding = extra;
          creates = finishes = 0;
-         VkResult r = tu_alloc_heap_bo(&dev, nullptr, &bo, size - 1, 0, 0, 0, 0, nullptr, "");
+         VkResult r = tu_alloc_heap_bo(&dev, nullptr, &bo, size - 1, 0, 0, 0, TU_BO_ALLOC_NO_FLAGS, nullptr, "");
          const bool fits = room || extra <= 0;
          assert(r == (fits ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY));
          assert(creates == 1 && finishes == !fits && bool(bo) == fits);
@@ -212,7 +212,7 @@ void test_rounding() {
    tu_bo *bo = nullptr;
    creates = 0;
    for (uint64_t size : {UINT64_MAX, gpu.heap.size + 1})
-      assert(tu_alloc_heap_bo(&dev, nullptr, &bo, size, 0, 0, 0, 0, nullptr, "") ==
+      assert(tu_alloc_heap_bo(&dev, nullptr, &bo, size, 0, 0, 0, TU_BO_ALLOC_NO_FLAGS, nullptr, "") ==
              VK_ERROR_OUT_OF_DEVICE_MEMORY);
    assert(!creates && !gpu.used);
 }

@@ -7,25 +7,25 @@
     "summary": "Identify the build in Vulkan driverInfo. Keep the Mesa driver ID, GPU names and driverName unchanged."
   },
   {
-    "file": "a840.patch",
+    "file": "tu-pipeline-pool.patch",
     "targets": [
       "android"
     ],
-    "summary": "Allocate pipeline memory in 256 KiB blocks on Adreno 840. Keep the upstream block size elsewhere."
+    "summary": "Allocate pipeline memory in 256 KiB blocks instead of 128 KiB, which needs fewer kernel allocations while pipelines are created."
   },
   {
-    "file": "a840-budget.patch",
+    "file": "tu-budget.patch",
     "targets": [
       "android"
     ],
-    "summary": "Sample available memory in 100 ms intervals on A840. Calculate the advisory 1/8 guard once on initialization. TU_A840_BUDGET_RESERVE=0 disables the guard. Other GPUs use Mesa memory budgeting."
+    "summary": "Sample available memory in 100 ms intervals on A7xx and A8xx. Calculate the advisory 1/8 guard once on initialization. TU_A840_BUDGET_RESERVE=0 disables the guard. A6xx uses Mesa memory budgeting."
   },
   {
-    "file": "a840-lto.patch",
+    "file": "tu-lto-nir.patch",
     "targets": [
       "android"
     ],
-    "summary": "Keep immutable per-stage NIR with its own format version and owner references. Skip decoding on A840 full cache hits and protect shared shader objects on partial hits."
+    "summary": "Keep immutable per-stage NIR with its own format version and owner references. Skip decoding on full cache hits and protect shared shader objects on partial hits."
   },
   {
     "file": "tu-heap-lifetime.patch",
@@ -42,11 +42,11 @@
     "summary": "experiment, off by default: ignore the back-face stencil state for LRZ while back faces are culled (TU_A840_LRZ_CULLED_FACE=1)"
   },
   {
-    "file": "a840-lrz-fc-layout.patch",
+    "file": "a8xx-lrz-fc-layout.patch",
     "targets": [
       "android"
     ],
-    "summary": "experiment, off by default: use the A8XX LRZ fast-clear metadata offsets with concurrent binning (TU_A840_LRZ_FC_LAYOUT=1)"
+    "summary": "Read the LRZ fast-clear metadata at the A8XX offsets on A8XX. The A7XX offsets are inside the fast-clear bits. Only used with concurrent binning."
   },
   {
     "file": "a840-depth-only-sysmem.patch",
@@ -56,11 +56,11 @@
     "summary": "experiment, off by default: keep depth-only passes in SYSMEM when the driver picks the mode (TU_A840_DEPTH_ONLY_SYSMEM=1)"
   },
   {
-    "file": "a840-dev-features-key.patch",
+    "file": "tu-dev-features-key.patch",
     "targets": [
       "android"
     ],
-    "summary": "A840 only: give compiler settings changed with FD_DEV_FEATURES a cache key of their own; no change while it is unset"
+    "summary": "Give compiler settings changed with FD_DEV_FEATURES a cache key of their own. No change while it is unset."
   },
   {
     "file": "a840-tex-helpers.patch",
@@ -238,11 +238,11 @@
     "summary": "Omit two unsupported extension names from the Android device registry and keep all table indices stable"
   },
   {
-    "file": "a840-batch-bindings.patch",
+    "file": "tu-batch-bindings.patch",
     "targets": [
       "android"
     ],
-    "summary": "Batch A840 vertex buffer and dynamic descriptor uploads until the next draw or dispatch"
+    "summary": "Write vertex buffer and dynamic descriptor tables once per draw instead of once per binding call. TU_A840_BATCH_BINDINGS=0 restores the immediate writes."
   },
   {
     "file": "a840-cpu-linear.patch",
@@ -250,5 +250,131 @@
       "android"
     ],
     "summary": "Import an A840 AHB with CPU access and no layout metadata as linear instead of assuming UBWC"
+  },
+  {
+    "file": "a8xx-bindless-invalidate.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Invalidate bindless descriptors with the registers of A8XX at the start of a command buffer, after binding sets and before 3D blits. Only pipeline barriers did so."
+  },
+  {
+    "file": "a7xx-br-registers.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Write the render backend registers at 0x8e00 only from the render thread of A7XX. The binning thread cannot access them."
+  },
+  {
+    "file": "mesa-ir3-jump-removal.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa 2f8478ce0: remove the blocks of eliminated jumps in one pass. Very large shaders compile faster."
+  },
+  {
+    "file": "mesa-fdl-64bit.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa 504d74817: calculate image layouts of 4 GiB and more with 64-bit offsets and sizes."
+  },
+  {
+    "file": "mesa-max-resource-size.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa a90d9204b: reject images beyond maxResourceSize instead of truncating their size."
+  },
+  {
+    "file": "mesa-ir3-pvtmem-limit.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa d0af0d6e0: reject shaders which need more private memory than the GPU supports."
+  },
+  {
+    "file": "mesa-ir3-ubo-range-end.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa 3b9f45327: avoid an overflow at the end of UBO ranges with large constant offsets."
+  },
+  {
+    "file": "mesa-ir3-global-base.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa 11acc2d99: include the constant base of global loads in their UBO range."
+  },
+  {
+    "file": "mesa-null-set-layout.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa 102f3da18: skip descriptor buffer offsets for sets without a layout."
+  },
+  {
+    "file": "mesa-compute-null-nir.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa 9ca6252d4: fail compute pipelines whose shader cannot be translated."
+  },
+  {
+    "file": "mesa-null-variant.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa 989328d72: fail pipelines whose shader cannot be compiled and release what was built."
+  },
+  {
+    "file": "mesa-logic-op.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa 5ecb46a8d: ignore logicOp while logic operations are disabled, as the specification requires."
+  },
+  {
+    "file": "a7xx-gen1-fixes.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa merge request 45752, for the first A7XX generation: no descriptor prefetch outside of fragment shaders, no early preamble with branches, no register reuse for alias.tex."
+  },
+  {
+    "file": "mesa-heap-reserve.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Mesa 6bdce2d3e, adapted: charge the heap before the kernel allocates, so that requests which cannot fit never reach it."
+  },
+  {
+    "file": "a7xx-early-preamble-constlen.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "No early preamble in geometry stages with more than 256 constants on A7XX (Mesa issue 12957)."
+  },
+  {
+    "file": "a8xx-nv12-flag-pitch.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Set the pitch of the UBWC metadata in multi-planar texture descriptors of A8XX."
+  },
+  {
+    "file": "android-shader-cache.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Enable the shader disk cache on Android once MESA_SHADER_CACHE_DIR or XDG_CACHE_HOME names a folder. MESA_SHADER_CACHE_DISABLE=true still turns it off."
+  },
+  {
+    "file": "a7xx-mutable-integers.patch",
+    "targets": [
+      "android"
+    ],
+    "summary": "Set MUTABLEEN for compressed images which are viewed both as integers and as another type on A750."
   }
 ]

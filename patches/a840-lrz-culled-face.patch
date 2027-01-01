@@ -1,7 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -8382,6 +8382,18 @@
+@@ -8382,6 +8382,18 @@ tu6_stencil_written_based_on_depth_test(
     }
  }
  
@@ -20,16 +20,16 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
  /* Various frontends (ANGLE, zink at least) will enable stencil testing with
   * what works out to be no-op writes.  Simplify what they give us into flags
   * that LRZ can use.
-@@ -8392,6 +8404,8 @@
-    const struct vk_depth_stencil_state *ds =
+@@ -8393,6 +8405,8 @@ tu6_update_simplified_stencil_state(struct tu_cmd_buffer *cmd)
        &cmd->vk.dynamic_graphics_state.ds;
     bool stencil_test_enable = ds->stencil.test_enable;
-+
-+   cmd->state.a840_stencil_back_unused = tu6_stencil_back_unused(cmd);
  
++   cmd->state.a840_stencil_back_unused = tu6_stencil_back_unused(cmd);
++
     if (!stencil_test_enable) {
        cmd->state.stencil_front_write = false;
-@@ -8402,7 +8416,8 @@
+       cmd->state.stencil_back_write = false;
+@@ -8402,7 +8416,8 @@ tu6_update_simplified_stencil_state(struct tu_cmd_buffer *cmd)
     }
  
     bool stencil_front_writemask = ds->stencil.front.write_mask;
@@ -39,7 +39,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
  
     VkStencilOp front_fail_op = static_cast<VkStencilOp>(ds->stencil.front.op.fail);
     VkStencilOp front_pass_op = static_cast<VkStencilOp>(ds->stencil.front.op.pass);
-@@ -8994,6 +9009,8 @@
+@@ -8994,6 +9009,8 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
                    MESA_VK_DYNAMIC_DS_STENCIL_OP) ||
        BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
                    MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK) ||
@@ -51,7 +51,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
-@@ -624,6 +624,8 @@
+@@ -624,6 +624,8 @@ struct tu_cmd_state
     bool stencil_back_write;
     bool stencil_written_on_depth_fail;
     bool stencil_written_based_on_depth_test;
@@ -63,7 +63,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1813,6 +1813,10 @@
+@@ -1812,6 +1812,10 @@ tu_physical_device_init(struct tu_physical_device *device,
  
     device->expose_double_threadsize = info.props.supports_double_threadsize && !instance->drirc.misc.restrict_subgroup_size_64;
  
@@ -77,7 +77,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -151,6 +151,9 @@
+@@ -151,6 +151,9 @@ struct tu_physical_device
  
     bool expose_double_threadsize;
  
@@ -90,7 +90,7 @@ diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
 --- a/src/freedreno/vulkan/tu_lrz.cc
 +++ b/src/freedreno/vulkan/tu_lrz.cc
-@@ -1266,11 +1266,12 @@
+@@ -1266,11 +1266,12 @@ tu_lrz_track_stencil_tag_state(struct tu_cmd_buffer *cmd, uint32_t a)
  
     const struct vk_stencil_test_face_state &front = ds->stencil.front;
     const struct vk_stencil_test_face_state &back = ds->stencil.back;
@@ -107,7 +107,7 @@ diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
  
     state.has_depth_dependent_stencil_write = true;
  
-@@ -1479,8 +1480,9 @@
+@@ -1479,8 +1480,9 @@ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
        bool frag_may_be_killed_by_stencil =
           !(cmd->vk.dynamic_graphics_state.ds.stencil.front.op.compare ==
                VK_COMPARE_OP_ALWAYS &&
@@ -122,7 +122,7 @@ diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
 diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
 --- a/src/freedreno/vulkan/tu_pipeline.cc
 +++ b/src/freedreno/vulkan/tu_pipeline.cc
-@@ -4317,6 +4317,8 @@
+@@ -4299,6 +4299,8 @@ tu_pipeline_builder_emit_state(struct tu_pipeline_builder *builder,
     BITSET_SET(keep, MESA_VK_DYNAMIC_DS_STENCIL_OP);
     BITSET_SET(keep, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK);
     BITSET_SET(keep, MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE);

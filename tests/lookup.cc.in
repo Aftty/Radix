@@ -38,12 +38,11 @@ struct build {
 };
 struct { int flags; } pipeline_feedback;
 struct {
-   int decoded, serialized, compiled, direct, lookups, refs, nir_lookup;
+   int decoded, compiled, direct, lookups, refs, nir_lookup;
    int hits, fail_decode, linked, direct_mask, materialized;
    bool disk, nir_missing;
    std::vector<int> stages;
 } obs;
-struct blob { const void *data; size_t size; };
 using blake3_hasher = std::vector<unsigned char>;
 blake3_hasher inputs;
 void _mesa_blake3_init(blake3_hasher *ctx) { ctx->clear(); }
@@ -57,13 +56,6 @@ void _mesa_blake3_final(blake3_hasher *ctx, unsigned char *out) {
 }
 enum ir3_shader_debug { debug_none };
 ir3_shader_debug ir3_shader_debug_hash_key() { return debug_none; }
-void blob_init(blob *b) { *b = {}; }
-void blob_finish(blob *) {}
-void nir_serialize(blob *b, const nir_shader *n, bool strip) {
-   assert(strip);
-   *b = {n->bytes.data, n->bytes.size};
-   ++obs.serialized;
-}
 void vk_pipeline_hash_shader_stage(int, const VkPipelineShaderStageCreateInfo *s,
                                    void *, unsigned char *out) {
    assert(s);
@@ -177,7 +169,6 @@ int main() {
          bool oom = fail && materialize;
          assert(res == (oom ? -1 : (!full && forbid ? 1 : 0)));
          assert(obs.decoded == (oom ? fail : (materialize ? bits(linked) : 0)));
-         assert(obs.serialized == 0);
          assert(obs.compiled == int(!full && !forbid && !oom));
          assert(obs.direct == bits(direct));
          assert(pipeline_feedback.flags == (full && !disk && !oom ? 8 : 0));
@@ -203,10 +194,9 @@ int main() {
    const VkPipelineShaderStageCreateInfo *stages[count] = {};
    tu_serialized_nir bytes = {data[0], 5};
    const tu_serialized_nir *serialized[count] = {&bytes};
-   nir_shader *live[count] = {};
    unsigned char hash[BLAKE3_KEY_LEN];
    auto collect = [&](int state) {
-      tu_hash_shaders(hash, 0, stages, serialized, live, &layout, keys, state);
+      tu_hash_shaders(hash, 0, stages, serialized, &layout, keys, state);
       return inputs;
    };
    auto original = collect(0);
@@ -222,11 +212,8 @@ int main() {
    ++data[0][3];
    assert(original != collect(0));
    --data[0][3];
-   nir_shader restored = {bytes};
-   live[0] = &restored;
-   assert(original == collect(0));
    VkPipelineShaderStageCreateInfo compute = {42};
    tu_hash_compute(hash, 0, &compute, &layout, keys);
-   assert(obs.direct == 1 && obs.serialized == 1);
+   assert(obs.direct == 1);
    printf("%u lookup scenarios plus hash input checks passed (mesh=%d)\n", tests, MESH_AVAILABLE);
 }

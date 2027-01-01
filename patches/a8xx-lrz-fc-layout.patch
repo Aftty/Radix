@@ -1,0 +1,32 @@
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -849,9 +849,10 @@ tu_lrz_before_sysmem_br(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+          const unsigned if_dwords = 4, else_dwords = if_dwords;
+          uint64_t lrz_fc_iova =
+             lrz->image_view->image->iova + lrz->image_view->image->lrz_layout.lrz_fc_offset;
+-         // FIXME hard-coding A7XX here and below is wrong!
++         /* The A7XX offsets are inside the A8XX fast-clear bits. */
++         using layout = fd_lrzfc_layout<CHIP == A8XX ? A8XX : A7XX>;
+          uint64_t br_cur_buffer_iova =
+-            lrz_fc_iova + offsetof(fd_lrzfc_layout<A7XX>, br_cur_buffer);
++            lrz_fc_iova + offsetof(layout, br_cur_buffer);
+ 
+          /* Make sure the value is written to memory. */
+          tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_CLEAN);
+@@ -867,13 +868,13 @@ tu_lrz_before_sysmem_br(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+          tu_cs_emit(cs, if_dwords + 1);
+          /*    GRAS_LRZ_DEPTH_CLEAR = lrz_fc->buffer[1].depth_clear_val */
+          cs->mem_to_reg(GRAS_LRZ_DEPTH_CLEAR(CHIP),
+-                        lrz_fc_iova + offsetof(fd_lrzfc_layout<A7XX>, buffer[1].depth_clear_val));
++                        lrz_fc_iova + offsetof(layout, buffer[1].depth_clear_val));
+ 
+          /* } else { */
+          tu_cs_emit_pkt7(cs, CP_NOP, else_dwords);
+          /*    GRAS_LRZ_DEPTH_CLEAR = lrz_fc->buffer[0].depth_clear_val */
+          cs->mem_to_reg(GRAS_LRZ_DEPTH_CLEAR(CHIP),
+-                        lrz_fc_iova + offsetof(fd_lrzfc_layout<A7XX>, buffer[0].depth_clear_val));
++                        lrz_fc_iova + offsetof(layout, buffer[0].depth_clear_val));
+          /* } */
+       }
+    }

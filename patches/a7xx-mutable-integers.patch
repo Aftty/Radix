@@ -1,0 +1,37 @@
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -553,6 +553,19 @@ tu_fdm_offset_max_tile_size(const struct tu_physical_device *phys_dev, uint32_t
+    return max_size;
+ }
+ 
++/* A750 corrupts compressed texels which are accessed both as integers and as
++ * another type, although their compression is compatible. They need MUTABLEEN.
++ */
++static bool
++format_list_mixes_integers(VkFormat format, const VkImageFormatListCreateInfo *list)
++{
++   for (uint32_t i = 0; list && i < list->viewFormatCount; i++) {
++      if (vk_format_is_int(list->pViewFormats[i]) != vk_format_is_int(format))
++         return true;
++   }
++   return false;
++}
++
+ template <chip CHIP>
+ VkResult
+ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -641,7 +654,12 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+        !vk_format_is_depth_or_stencil(image->vk.format)) {
+       const VkImageFormatListCreateInfo *fmt_list =
+          vk_find_struct_const(pCreateInfo->pNext, IMAGE_FORMAT_LIST_CREATE_INFO);
+-      if (!tu6_mutable_format_list_ubwc_compatible(device->physical_device->info,
++      /* A shared image keeps the layout that its modifier stands for. */
++      const bool mixed_integers =
++         CHIP == A7XX && device->physical_device->info->props.ubwc_all_formats_compatible &&
++         modifier == DRM_FORMAT_MOD_INVALID && format_list_mixes_integers(image->vk.format, fmt_list);
++      if (mixed_integers ||
++          !tu6_mutable_format_list_ubwc_compatible(device->physical_device->info,
+                                                    fmt_list)) {
+          bool mutable_ubwc_fc = device->physical_device->info->props.ubwc_all_formats_compatible;
+ 

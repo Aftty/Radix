@@ -100,7 +100,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -132,6 +132,8 @@ tu_device_get_cache_uuid(struct tu_physical_device *device, void *uuid)
+@@ -131,6 +131,8 @@ tu_device_get_cache_uuid(struct tu_physical_device *device, void *uuid)
     if (!tu_device_get_build_id(&ctx))
        return -1;
  
@@ -109,7 +109,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
     if (device->a840_tex_helpers)
        _mesa_blake3_update(&ctx, "a840_tex_helpers", 16);
     _mesa_blake3_update(&ctx, &chip_id, sizeof(chip_id));
-@@ -1730,6 +1732,13 @@ static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
+@@ -1728,6 +1730,13 @@ static const VkQueueFamilyProperties tu_sparse_queue_family_properties = {
     .minImageTransferGranularity = { 1, 1, 1 },
  };
  
@@ -121,12 +121,12 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 +}
 +
  static void
- radix_init_budget(struct tu_physical_device *device, const char *fd_name)
+ radix_init_budget(struct tu_physical_device *device, unsigned gen)
  {
-@@ -1760,6 +1769,9 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1758,6 +1767,9 @@ tu_physical_device_init(struct tu_physical_device *device,
     }
  
-    radix_init_budget(device, fd_name);
+    radix_init_budget(device, fd_dev_gen(&device->dev_id));
 +   device->radix_split_indexed =
 +      radix_split_app(fd_name, instance->vk.app_info.app_name,
 +                      debug_get_bool_option("TU_A83X_CP2077_SPLIT", false));

@@ -1,0 +1,82 @@
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -1216,6 +1216,8 @@ r3d_common(struct tu_cmd_buffer *cmd, struct tu_cs *cs, enum r3d_type type,
+          .gfx_shared_const = true,
+          .cs_bindless = CHIP == A6XX ? 0x1f : 0xff,
+          .gfx_bindless = CHIP == A6XX ? 0x1f : 0xff,));
++   if (CHIP >= A8XX)
++      tu_cs_emit_bindless_invalidate<CHIP>(cs, true, true);
+ 
+    with_crb (cs, 2 * 5 + 2 * 12 + 2 * 3) {
+       tu6_emit_xs_config<CHIP>(crb, { .vs = vs, .fs = fs });
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -414,6 +414,29 @@ tu_emit_rt_workaround(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    tu_cs_emit(cs, A6XX_CP_SET_MARKER_0_RT_WA_END);
+ }
+ 
++/* Drop cached bindless descriptors after the base of a set or its contents
++ * changed. A8XX ignores the bindless bits of SP_UPDATE_CNTL and has a
++ * register per pipe instead.
++ */
++template <chip CHIP>
++void
++tu_cs_emit_bindless_invalidate(struct tu_cs *cs, bool gfx, bool compute)
++{
++   if (CHIP >= A8XX) {
++      if (compute)
++         tu_cs_emit_regs(cs, A6XX_SP_CS_BINDLESS_INVALIDATE(1));
++      if (gfx)
++         tu_cs_emit_regs(cs, A6XX_SP_GFX_BINDLESS_INVALIDATE(1));
++   } else {
++      const uint32_t sets = CHIP == A6XX ? 0x1f : 0xff;
++      tu_cs_emit_regs(cs, SP_UPDATE_CNTL(CHIP,
++         .cs_bindless = compute ? sets : 0,
++         .gfx_bindless = gfx ? sets : 0,
++      ));
++   }
++}
++TU_GENX(tu_cs_emit_bindless_invalidate);
++
+ template <chip CHIP>
+ static void
+ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+@@ -2723,6 +2746,8 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+          .gfx_shared_const = true,
+          .cs_bindless = CHIP == A6XX ? 0x1f : 0xff,
+          .gfx_bindless = CHIP == A6XX ? 0x1f : 0xff,));
++   if (CHIP >= A8XX)
++      tu_cs_emit_bindless_invalidate<CHIP>(cs, true, true);
+ 
+    tu_cs_emit_wfi(cs);
+ 
+@@ -5201,10 +5226,9 @@ tu6_emit_descriptor_sets(struct tu_cmd_buffer *cmd,
+       }
+    }
+ 
+-   tu_cs_emit_regs(cs, SP_UPDATE_CNTL(CHIP,
+-      .cs_bindless = bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ? CHIP == A6XX ? 0x1f : 0xff : 0,
+-      .gfx_bindless = bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS ? CHIP == A6XX ? 0x1f : 0xff : 0,
+-   ));
++   tu_cs_emit_bindless_invalidate<CHIP>(
++      cs, bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS,
++      bind_point == VK_PIPELINE_BIND_POINT_COMPUTE);
+ 
+    if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+       assert(cs->cur == cs->end); /* validate draw state size */
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -872,6 +872,10 @@ tu_attachment_gmem_offset_stencil(struct tu_cmd_buffer *cmd,
+ VkResult tu_cmd_buffer_begin(struct tu_cmd_buffer *cmd_buffer,
+                              const VkCommandBufferBeginInfo *pBeginInfo);
+ 
++template <chip CHIP>
++void
++tu_cs_emit_bindless_invalidate(struct tu_cs *cs, bool gfx, bool compute);
++
+ template <chip CHIP>
+ void
+ tu_emit_cache_flush(struct tu_cmd_buffer *cmd_buffer);

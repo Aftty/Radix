@@ -1,0 +1,17 @@
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -2642,6 +2642,13 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
+        IR3_QUIRK(ctx->compiler, QCTDD10789828_no_a0_ep))
+       so->early_preamble = false;
+ 
++   /* On a7xx geometry stages read wrong constants when an early preamble
++    * runs with more than 256 of them.
++    */
++   if (so->early_preamble && ir->compiler->gen == 7 &&
++       so->type <= MESA_SHADER_GEOMETRY && ir3_constlen(so) > 256)
++      so->early_preamble = false;
++
+    /* On a7xx, sync behavior for a1.x is different in the early preamble. RaW
+     * dependencies must be synchronized with (ss) there must be an extra
+     * (r) on the source of the mova1 instruction.

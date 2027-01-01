@@ -102,7 +102,7 @@ diff --git a/src/util/u_gralloc/u_gralloc_qcom.c b/src/util/u_gralloc/u_gralloc_
 diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
 --- a/src/vulkan/runtime/vk_android.c
 +++ b/src/vulkan/runtime/vk_android.c
-@@ -52,9 +52,32 @@
+@@ -52,10 +52,33 @@
  #include <vndk/hardware_buffer.h>
  #endif
  
@@ -111,7 +111,7 @@ diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
  #include <unistd.h>
  
  static struct u_gralloc *_gralloc;
-+
+ 
 +VkDeviceSize
 +vk_android_dma_buf_size(int fd)
 +{
@@ -132,9 +132,10 @@ diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
 +      return 0;
 +   return size;
 +}
- 
++
  static void
  vk_android_init_ugralloc_once(void)
+ {
 @@ -137,7 +160,7 @@ vk_android_hal_open(const struct hw_module_t *mod, const char *id,
     return 0;
  }

@@ -390,12 +390,16 @@ def bindings(run, chip):
             buf = int(gfx[3]['VFD_VERTEX_BUFFER[0].BASE'], 0) - 128
 
             def descriptors(draw, stage, ubo, ssbo):
-                table = address(draw[f'SP_{stage}_BINDLESS_BASE[0x7].DESCRIPTOR'])
+                # The last set is reserved for dynamic descriptors.
+                last = '0x4' if chip.startswith('A6') else '0x7'
+                table = address(draw[f'SP_{stage}_BINDLESS_BASE[{last}].DESCRIPTOR'])
+                # Buffer textures before A8xx hold the address in their fifth word.
+                texture = 64 if chip.startswith('A8') else 64 + 16
                 for base, data in memory.items():
                     if base <= table and table + 128 <= base + len(data):
-                        # A8xx byte addresses. Ignore the upper descriptor control bits.
+                        # Ignore the upper descriptor control bits.
                         actual = [struct.unpack_from('<Q', data, table - base + i)[0] & ((1 << 48) - 1)
-                                  for i in (0, 64)]
+                                  for i in (0, texture)]
                         check(actual == [buf + ubo, buf + ssbo], f'{ctx}: {stage} {actual}')
                         return
                 raise AssertionError(f'{ctx}: missing descriptor storage')
@@ -432,8 +436,8 @@ def bindless(run, chip):
     # The descriptor state follows its base address in the same draw state.
     for d in app_draws(draws).values():
         check('SP_GFX_BINDLESS_BASE[0].DESCRIPTOR' in d.writes, f'{chip}: no descriptors')
-        later = d.writes[d.writes.index('SP_GFX_BINDLESS_BASE[0].DESCRIPTOR'):]
-        d.writes[:] = later[:later.index('SP_UPDATE_CNTL') + 3]
+        last = max(i for i, w in enumerate(d.writes) if w.startswith('SP_GFX_BINDLESS_BASE'))
+        d.writes = d.writes[last + 1:last + 2]
         invalidated(d, 'GFX', 'draw')
     # Before anything else in a command buffer.
     start = [w for w, _, _ in threads(texts[0])][:4]

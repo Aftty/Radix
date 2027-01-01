@@ -67,7 +67,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +   /* Strides and buffer ranges are captured at bind time. Only the
 +    * serialization of the complete table can wait until the next draw.
 +    */
-+   if (cmd->device->physical_device->a840_batch_bindings)
++   if (cmd->device->physical_device->radix_batch_bindings)
 +      cmd->state.vb_upload_pending = true;
 +   else
 +      tu_upload_vertex_buffers(cmd);
@@ -117,7 +117,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 -                     FDL6_TEX_CONST_DWORDS, &dynamic_desc_set);
 -      if (result != VK_SUCCESS) {
 -         vk_command_buffer_set_error(&cmd->vk, result);
-+      if (cmd->device->physical_device->a840_batch_bindings)
++      if (cmd->device->physical_device->radix_batch_bindings)
 +         descriptors_state->dynamic_upload_pending = true;
 +      else if (tu_upload_dynamic_descriptors(cmd, descriptors_state) != VK_SUCCESS)
           return;
@@ -183,12 +183,12 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1822,6 +1822,9 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1819,6 +1819,9 @@ tu_physical_device_init(struct tu_physical_device *device,
+                                   "Invalid KGSL GMEM capacity for %s", fd_name);
        device->radix_short_gmem_sysmem = policy > 0;
     }
-    device->a840_defer_lto_nir = strcmp(fd_name, "Adreno (TM) 840") == 0;
-+   device->a840_batch_bindings =
-+      strcmp(fd_name, "Adreno (TM) 840") == 0 &&
++   /* The name of the option dates from when only A840 used this. */
++   device->radix_batch_bindings =
 +      debug_get_bool_option("TU_A840_BATCH_BINDINGS", true);
  
     /* Print a suffix for GPUs with ray-intersection support if raytracing is
@@ -196,11 +196,11 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -214,6 +214,7 @@ struct tu_physical_device
+@@ -211,6 +211,7 @@ struct tu_physical_device
+    struct fd_dev_id dev_id;
     struct fd_dev_info dev_info;
     const struct fd_dev_info *info;
-    bool a840_defer_lto_nir;
-+   bool a840_batch_bindings;
++   bool radix_batch_bindings;
  
     int msm_major_version;
     int msm_minor_version;

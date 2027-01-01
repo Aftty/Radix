@@ -1,7 +1,7 @@
 diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
 --- a/src/freedreno/vulkan/tu_clear_blit.cc
 +++ b/src/freedreno/vulkan/tu_clear_blit.cc
-@@ -5660,6 +5660,7 @@
+@@ -5660,6 +5660,7 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
      * BLIT_EVENT_CLEAR at the start of a renderpass, and be more efficient.
      */
     if (blit_event_type == BLIT_EVENT_STORE && clear_value &&
@@ -12,7 +12,7 @@ diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_cle
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -1663,6 +1663,8 @@
+@@ -1663,6 +1663,8 @@ tu6_emit_bin_size_gmem(struct tu_cmd_buffer *cmd,
                       : LRZ_FEEDBACK_NONE;
     if (cmd->state.pass->has_fdm && (CHIP >= A8XX))
        feedback_mask = LRZ_FEEDBACK_NONE;
@@ -21,7 +21,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
     tu6_emit_bin_size<CHIP>(
        cs, buffers_location == BUFFERS_IN_GMEM ?
        tiling->tile0.width * gmem_extent.width : 0,
-@@ -3795,6 +3801,21 @@
+@@ -3795,6 +3797,21 @@ tu7_emit_concurrent_binning_gmem(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
     return true;
  }
  
@@ -43,17 +43,17 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
  template <chip CHIP>
  static void
  tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
-@@ -3809,6 +3830,9 @@
-    uint32_t tile_count = vsc->tile_count.width * vsc->tile_count.height;
+@@ -3810,6 +3827,9 @@ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
  
     cmd->device->autotune->init_renderpass(rp_ctx, false, tile_count);
-+
+ 
 +   if (phys_dev->a840_gmem_diag & TU_A840_DIAG_PASS_FLUSH)
 +      tu_a840_flush_all<CHIP>(cmd, cs);
- 
++
     /* User flushes should always be executed on BR. */
     tu_emit_cache_flush_ccu<CHIP>(cmd, cs, TU_CMD_CCU_GMEM);
-@@ -4052,6 +4076,8 @@
+ 
+@@ -4052,6 +4072,8 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
     tu_cs_emit_call(cs, &cmd->tile_store_cs);
  
     tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
@@ -62,32 +62,32 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
     tu_cs_emit_wfi(cs);
  
     tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END});
-@@ -4093,6 +4119,9 @@
-    }
+@@ -4094,6 +4116,9 @@ tu6_tile_render_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
  
     tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_BLIT_CACHE);
-+
+ 
 +   if (cmd->device->physical_device->a840_gmem_diag & TU_A840_DIAG_PASS_FLUSH)
 +      tu_a840_flush_all<CHIP>(cmd, cs);
- 
++
     cmd->device->autotune->end_renderpass(cmd, cs, rp_ctx);
  
-@@ -7344,6 +7373,11 @@
-    }
+    tu_cs_sanity_check(cs);
+@@ -7345,6 +7370,11 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
  
     tu_emit_resolve_group<CHIP>(cmd, &cmd->draw_cs, &resolve_group);
-+
+ 
 +   if (cmd->device->physical_device->a840_gmem_diag & TU_A840_DIAG_CLEAR_WAIT) {
 +      tu_emit_event_write<CHIP>(cmd, &cmd->draw_cs, FD_CCU_CLEAN_BLIT_CACHE);
 +      tu_cs_emit_wfi(&cmd->draw_cs);
 +   }
- 
++
     tu6_emit_zs<CHIP>(cmd, cmd->state.subpass, &cmd->draw_cs);
     tu6_emit_mrt<CHIP>(cmd, cmd->state.subpass, &cmd->draw_cs);
+    tu6_emit_render_cntl<CHIP>(cmd, cmd->state.subpass, &cmd->draw_cs, false);
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1954,6 +1954,19 @@
+@@ -1948,6 +1948,19 @@ tu_physical_device_init(struct tu_physical_device *device,
           };
     }
  
@@ -110,7 +110,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -82,6 +82,17 @@
+@@ -82,6 +82,17 @@ struct tu_queue_family {
  
  extern uint64_t os_page_size;
  
@@ -128,7 +128,7 @@ diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
  struct tu_physical_device
  {
     struct vk_physical_device vk;
-@@ -126,6 +138,8 @@
+@@ -126,6 +137,8 @@ struct tu_physical_device
     bool has_set_iova;
     bool has_raytracing;
     bool has_vm_bind;

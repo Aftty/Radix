@@ -1,11 +1,10 @@
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -475,6 +475,19 @@
-         !(flushes & TU_CMD_FLAG_WAIT_FOR_IDLE);
+@@ -476,6 +476,19 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
     bool emit_subpass_slice_fence =
        emit_cache_invalidate_gmem || emit_subpass_slice_wait;
-+
+ 
 +   if (CHIP == A8XX && unlikely(cmd_buffer->device->physical_device->a840_trace_first)) {
 +      auto &stats = cmd_buffer->state.a840_flush;
 +      stats.ccu_color += !!(flushes & (TU_CMD_FLAG_CCU_CLEAN_COLOR |
@@ -18,10 +17,11 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 +                   !(flushes & TU_CMD_FLAG_CACHE_INVALIDATE);
 +      /* Conditional subpass packets are not counted here. */
 +   }
- 
++
     if (CHIP >= A7XX && (flushes & TU_CMD_FLAG_BLIT_CACHE_CLEAN) &&
         /* On newer HW SUBPASS_FENCE implicitly waits for resolve events to
-@@ -4429,6 +4442,46 @@
+         * finish, so we don't need this if we're emitting it.
+@@ -4425,6 +4438,46 @@ tu_cmd_render_sysmem(struct tu_cmd_buffer *cmd,
     tu_trace_end_render_pass<CHIP>(cmd, false, NULL);
  }
  
@@ -68,7 +68,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
  template <chip CHIP>
  void
  tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
-@@ -4442,12 +4495,16 @@
+@@ -4438,12 +4491,16 @@ tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
     tu_occlusion_query_render_begin<CHIP>(cmd_buffer);
  
     tu_autotune::rp_ctx_t rp_ctx = NULL;
@@ -89,7 +89,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
 --- a/src/freedreno/vulkan/tu_cmd_buffer.h
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.h
-@@ -686,6 +686,11 @@
+@@ -686,6 +686,11 @@ struct tu_cmd_state
     uint64_t descriptor_buffer_iova[MAX_SETS];
  
     uint32_t total_renderpasses;
@@ -104,7 +104,7 @@ diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1896,6 +1896,10 @@
+@@ -1890,6 +1890,10 @@ tu_physical_device_init(struct tu_physical_device *device,
        device->memory.type_count++;
     }
  
@@ -118,7 +118,7 @@ diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -231,6 +231,10 @@
+@@ -227,6 +227,10 @@ struct tu_physical_device
     const struct vk_sync_type *sync_types[3];
  
     uint32_t device_count;
