@@ -958,6 +958,49 @@ static void translation_layers(Vk &vk)
    vk.fn<PFN_vkDestroyDevice>("vkDestroyDevice")(dev, nullptr);
 }
 
+// The Winlator Ludashi 5.0 presentation layer asks for a SYNC_FD export on every
+// semaphore. DXVK gives up if its timeline semaphores can't be created.
+// github.com/StevenMXZ/Winlator-Ludashi/issues/745
+static void timeline_export(Vk &vk)
+{
+   VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+   f12.timelineSemaphore = VK_TRUE;
+   const char *extension = "VK_KHR_external_semaphore_fd";
+   float prio = 1;
+   VkDeviceQueueCreateInfo q = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+   q.queueCount = 1;
+   q.pQueuePriorities = &prio;
+   VkDeviceCreateInfo ci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f12};
+   ci.queueCreateInfoCount = 1;
+   ci.pQueueCreateInfos = &q;
+   ci.enabledExtensionCount = 1;
+   ci.ppEnabledExtensionNames = &extension;
+   VkDevice dev;
+   OK(vk.fn<PFN_vkCreateDevice>("vkCreateDevice")(vk.phys, &ci, nullptr, &dev));
+   auto create_semaphore = vk.fn<PFN_vkCreateSemaphore>("vkCreateSemaphore");
+   auto destroy = vk.fn<PFN_vkDestroySemaphore>("vkDestroySemaphore");
+   auto create = [&](VkSemaphoreType type, VkExternalSemaphoreHandleTypeFlags handles, VkSemaphore *s) {
+      VkExportSemaphoreCreateInfo e = {VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, nullptr, handles};
+      VkSemaphoreTypeCreateInfo t = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, &e, type, 0};
+      VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &t};
+      return create_semaphore(dev, &sci, nullptr, s);
+   };
+   VkSemaphore s;
+   OK(create(VK_SEMAPHORE_TYPE_TIMELINE, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, &s));
+   // The handle itself still can't be had.
+   int fd = -1;
+   VkSemaphoreGetFdInfoKHR gi = {VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, nullptr, s,
+                                 VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+   CHECK(vk.fn<PFN_vkGetSemaphoreFdKHR>("vkGetSemaphoreFdKHR")(dev, &gi, &fd) == VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   destroy(dev, s, nullptr);
+   OK(create(VK_SEMAPHORE_TYPE_BINARY, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, &s));
+   destroy(dev, s, nullptr);
+   // Other handles that don't exist are refused as before.
+   for (auto type : {VK_SEMAPHORE_TYPE_BINARY, VK_SEMAPHORE_TYPE_TIMELINE})
+      CHECK(create(type, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT, &s) == VK_ERROR_INVALID_EXTERNAL_HANDLE);
+   vk.fn<PFN_vkDestroyDevice>("vkDestroyDevice")(dev, nullptr);
+}
+
 int main(int argc, char **argv)
 {
    CHECK(argc == 4);
@@ -999,6 +1042,8 @@ int main(int argc, char **argv)
       bindings(vk, s);
    else if (s == "translation-layers")
       translation_layers(vk);
+   else if (s == "timeline-export")
+      timeline_export(vk);
    else if (s == "prefetch")
       prefetch(vk);
    else if (s == "copy-3d")

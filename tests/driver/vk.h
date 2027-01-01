@@ -98,6 +98,9 @@ struct Vk {
       CHECK(gipa);
       VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
       app.apiVersion = VK_API_VERSION_1_3;
+      // The driver has options for translation layers, chosen by this name.
+      app.pEngineName = getenv("TEST_ENGINE");
+      app.engineVersion = VK_MAKE_VERSION(3, 2, 1);
       VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
       ici.pApplicationInfo = &app;
       instance = VK_NULL_HANDLE;

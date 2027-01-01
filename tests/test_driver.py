@@ -47,6 +47,8 @@ SHADERS = [('full.vert', 'full.vert', ()), ('color.frag', 'color.frag', ()),
                                 ('64', 'uint64_t', '0x20000001u', ''), ('dyn', 'uint', 'dst.value[0]', '')))]
 OPTIONS = {'buildtype': 'debugoptimized', 'platforms': '', 'glx': 'disabled', 'egl': 'disabled',
            'gallium-drivers': '', 'vulkan-drivers': 'freedreno', 'freedreno-kmds': 'msm',
+           # Android has no XML parser and uses the options built into the driver.
+           'xmlconfig': 'disabled', 'expat': 'disabled',
            'tools': 'freedreno,drm-shim', 'llvm': 'disabled', 'gbm': 'disabled', 'opengl': 'false',
            'gles1': 'disabled', 'gles2': 'disabled', 'video-codecs': '', 'wrap_mode': 'nodownload',
            'cpp_args': '''['-DRADIX_BUILD_VERSION="host-test"']'''}
@@ -310,6 +312,7 @@ def lrz(run, chip):
 
 
 def extensions(run, chip):
+    run('timeline-export', chip, dump=False)
     names = set(re.findall(r'^extension (\w+)$', run('translation-layers', chip, dump=False)[1], re.M))
     if chip.startswith('A840'):
         # Shader model 6.6 to 6.8 in VKD3D-Proton, and what DXVK uses if present.
@@ -529,7 +532,21 @@ def setup(run, chip):
     check(plain != changed, f'{chip}: FD_DEV_FEATURES is not part of the cache key')
 
 
-CHECKS = [setup, bindless, render_thread, quirks, images, extensions, bindings, blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]
+def engines(run, chip):
+    """Options for DXVK and VKD3D-Proton from 00-turnip-defaults.conf."""
+    for engine in ('game', 'DXVK', 'vkd3d'):
+        def named(*args, **env):
+            return run(*args, TEST_ENGINE=engine, **env)
+        draws = app_draws(named('blend-depth', chip)[0])
+        mode = next(v for k, v in draws[3].items() if k.startswith('TPL1_MODE_CNTL'))
+        rounding = 'COORD_TRUNCATE' if engine == 'game' else 'COORD_ROUND_NEAREST_EVEN'
+        check(rounding in mode, f'{chip} {engine}: texture coordinates {mode}')
+        if engine != 'game':
+            for test in (blend, mrt, lrz, quirks):
+                test(named, chip)
+
+
+CHECKS = [setup, engines, bindless, render_thread, quirks, images, extensions, bindings, blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]
 
 
 def main(mesa, out):

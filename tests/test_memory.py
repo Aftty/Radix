@@ -44,13 +44,21 @@ def generate_kgsl(mesa):
             .replace("// FINISH", between("kgsl_bo_finish", "kgsl_sparse_vma_finish")))
 
 
+def generate_kgsl_sync(mesa):
+    source = (mesa / "src/freedreno/vulkan/tu_knl_kgsl.cc").read_text()
+    code = Path(__file__).with_name("kgsl_sync.cc.in").read_text()
+    start = source.index("\nenum kgsl_syncobj_state {")
+    return code.replace("// SYNC", source[start:source.index("\nstatic VkResult\nkgsl_syncobj_export(")])
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit("usage: python3 tests/test_memory.py MESA_DIR ...")
     for directory in sys.argv[1:]:
         mesa = Path(directory)
         with tempfile.TemporaryDirectory() as tmp:
-            for name, code in (("memory", generate(mesa)), ("kgsl", generate_kgsl(mesa))):
+            for name, code in (("memory", generate(mesa)), ("kgsl", generate_kgsl(mesa)),
+                               ("kgsl_sync", generate_kgsl_sync(mesa))):
                 src = Path(tmp) / f"{name}.cc"
                 src.write_text(code)
                 exe = src.with_suffix(".test")
