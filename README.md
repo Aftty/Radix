@@ -1,14 +1,19 @@
-# Radix v1.3.0
+# Radix v1.3.1
 
 Aftty의 Android ARM64용 Mesa Turnip Vulkan 드라이버입니다. Adreno 840과 KGSL 커널을 우선 대상으로 합니다. Android 11(API 30) 이상에서 사용자 GPU 드라이버를 불러올 수 있는 앱에 적용합니다.
 
-**v1.3.0 출시 후보** · 로더 개정 11 · [빌드와 검증](#빌드와-검증) · [이전 정식판 v1.2.1](https://github.com/Aftty/Radix/releases/tag/v1.2.1)
+**v1.3.1 출시 후보** · 로더 개정 12 · [빌드와 검증](#빌드와-검증) · [이전 정식판 v1.2.1](https://github.com/Aftty/Radix/releases/tag/v1.2.1)
 
 ## 설치와 복구
 
-1. 사용 중인 드라이버를 보관하고 앱의 사용자 GPU 드라이버 메뉴에서 `Radix-v1.3.0-Android.zip`을 압축 그대로 가져오세요.
-2. **Radix v1.3.0**을 선택한 뒤 앱을 완전히 종료하고 다시 시작하세요. 드라이버 정보의 `Radix 1.3.0`을 확인하세요.
+1. 사용 중인 드라이버를 보관하고 앱의 사용자 GPU 드라이버 메뉴에서 `Radix-v1.3.1-Android.zip`을 압축 그대로 가져오세요.
+2. **Radix v1.3.1**을 선택한 뒤 앱을 완전히 종료하고 다시 시작하세요. 드라이버 정보의 `Radix 1.3.1`을 확인하세요.
 3. 첫 화면과 미션 진입, 백그라운드 복귀, 화면 재생성을 확인하세요. 검은 화면이나 색 타일, 멈춤이 생기면 [v1.2.1 ZIP](https://github.com/Aftty/Radix/releases/download/v1.2.1/Radix-v1.2.1-Android.zip) 또는 HITMAN 화면이 확인된 [dev.3 ZIP](https://github.com/Aftty/Radix/releases/download/v1.1.0-dev.3/Radix-v1.1.0-dev.3-Android.zip)을 다시 선택하고 앱을 재시작하세요. 게임 데이터는 그대로 두세요.
+
+## v1.3.1 변경점
+
+- **DXVK 게임이 검은 화면에서 멈춤** — 윈레이터 계열 앱의 화면 레이어가 모든 세마포어에 `SYNC_FD` 내보내기를 붙이면, 드라이버가 DXVK의 타임라인 세마포어 생성을 거부했습니다. DXVK는 `Failed to create timeline semaphores`로 끝납니다. 이제 타임라인 세마포어에서는 쓸 수 없는 이 요청만 무시하고 만듭니다. 원인은 [Winlator-Ludashi 이슈 745](https://github.com/StevenMXZ/Winlator-Ludashi/issues/745)에 보고됐습니다.
+- **여러 펜스 중 하나를 기다릴 때의 오류** — KGSL에서 아직 제출되지 않은 펜스가 섞여 있으면 바로 시간 초과를 돌려주거나, 나중에 제출된 펜스가 끝난 것을 놓쳤습니다. 제출될 때까지 기다리고 새로 제출된 펜스도 확인합니다.
 
 ## v1.3.0 변경점
 
@@ -37,7 +42,7 @@ Aftty의 Android ARM64용 Mesa Turnip Vulkan 드라이버입니다. Adreno 840�
 
 ### 검증 범위
 
-모든 변경은 PC에서 명령 스트림과 메모리 동작으로 확인했습니다. **실제 휴대전화에서는 아직 실행하지 않았습니다.** Galaxy S26 Ultra에서 HITMAN 화면이 정상이라는 사용자 보고는 dev.3에 해당합니다. 시험한 GPU와 결과는 [v1.3.0 검증 기록](docs/1.3-validation.md)에 있습니다.
+모든 변경은 PC에서 명령 스트림과 메모리 동작으로 확인했습니다. **실제 휴대전화에서는 아직 실행하지 않았습니다.** Galaxy S26 Ultra에서 HITMAN 화면이 정상이라는 사용자 보고는 dev.3에 해당합니다. 시험한 GPU와 결과는 [v1.3.1](docs/1.3.1-validation.md)과 [v1.3.0](docs/1.3-validation.md) 검증 기록에 있습니다.
 
 ## 주요 옵션
 
@@ -58,7 +63,7 @@ Aftty의 Android ARM64용 Mesa Turnip Vulkan 드라이버입니다. Adreno 840�
 
 ## 빌드와 검증
 
-Mesa 27.0.0-devel `378259423449d7b45f335ae4c6b4b7d10ba61549`와 NDK r26d `26.3.11579264`를 사용합니다. [고정 입력](upstream.json)을 확인하고 원본 `sources/mesa`는 그대로 두세요. [패치 목록](patches/series.json)의 54개 패치는 작업 사본에 순서대로 적용됩니다.
+Mesa 27.0.0-devel `378259423449d7b45f335ae4c6b4b7d10ba61549`와 NDK r26d `26.3.11579264`를 사용합니다. [고정 입력](upstream.json)을 확인하고 원본 `sources/mesa`는 그대로 두세요. [패치 목록](patches/series.json)의 56개 패치는 작업 사본에 순서대로 적용됩니다.
 
 Linux x86-64에서 C/C++17 컴파일러, Git, curl, pkg-config, binutils, flex, bison, m4, glslangValidator 15.1.0, zlib·libdrm·libarchive·libxml2·Lua 5.4 개발 패키지, Python 3.10 이상과 Meson, Ninja, Mako, PyYAML, packaging이 필요합니다. lxml과 spirv-val이 있으면 추가 검사를 수행합니다.
 
@@ -71,11 +76,11 @@ set -euo pipefail
 test -d sources/mesa || bash scripts/fetch.sh
 export ANDROID_NDK_HOME=/path/to/android-ndk-r26d
 BUILD_JOBS=4 bash build.sh
-unzip -t dist/Radix-v1.3.0-Android.zip
-sha256sum dist/Radix-v1.3.0-Android.zip
+unzip -t dist/Radix-v1.3.1-Android.zip
+sha256sum dist/Radix-v1.3.1-Android.zip
 ```
 
-이 소스에서 `python3 tests/check_zip.py /path/to/Radix-v1.3.0-Android.zip`으로 후보 패키지도 확인할 수 있습니다. 두 작업 트리에서 독립적으로 빌드한 ZIP의 SHA-256을 대조하세요. 호스트 시험에는 Mesa의 no-op DRM shim을 사용합니다. 휴대전화의 실제 GPU 실행과 화면 출력은 기기에서 따로 확인해야 합니다.
+이 소스에서 `python3 tests/check_zip.py /path/to/Radix-v1.3.1-Android.zip`으로 후보 패키지도 확인할 수 있습니다. 두 작업 트리에서 독립적으로 빌드한 ZIP의 SHA-256을 대조하세요. 호스트 시험에는 Mesa의 no-op DRM shim을 사용합니다. 휴대전화의 실제 GPU 실행과 화면 출력은 기기에서 따로 확인해야 합니다.
 
 이전 기록은 [v1.2.0](docs/1.2-validation.md), [dev.4](docs/1.1-dev4-validation.md), [dev.3](docs/1.1-validation.md), [dev.1과 dev.2](docs/1.1-handoff.md), [r2](https://github.com/Aftty/Radix/blob/v1.0.0-r2-credits/README.md)에서 확인할 수 있습니다.
 

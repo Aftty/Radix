@@ -20,3 +20,6 @@ v1.3.0 also uses fixes and findings by
 - LFRon
 - Evadimus, Turnip-Adreno750-8Gen3
 NOTICE lists the patch for each of them.
+
+v1.3.1 fixes the DXVK start failure reported and tested in
+https://github.com/StevenMXZ/Winlator-Ludashi/issues/745
