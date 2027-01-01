@@ -46,13 +46,22 @@ static VkResult properties(const native_handle_t *handle, VkDeviceSize *out)
 static VkResult import_memory(const native_handle_t *handle, VkDeviceSize *out)
 {
    VkResult result;
+   // Only a successful import may be charged to the heap, and once.
+   int imports = 0, charges = 0;
+   const int device = 0, mem = 0;
+   auto tu_add_to_heap = [&](int, int) { ++charges; return VK_SUCCESS; };
    auto import = [&](VkDeviceSize size, int fd) {
       *out = size;
+      imports += fd == 7;
       return fd == 7 ? VK_SUCCESS : VK_ERROR_INVALID_EXTERNAL_HANDLE;
    };
 #define tu_bo_init_dmabuf(device, bo, size, alignment, flags, fd) import(size, fd)
 // IMPORT
 #undef tu_bo_init_dmabuf
+   if (charges != imports) {
+      fprintf(stderr, "import: %d imports, %d heap charges\n", imports, charges);
+      ++failures;
+   }
    return result;
 }
 
