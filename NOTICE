@@ -1,4 +1,4 @@
-Radix v1.2.1
+Radix v1.3.0
 Android ARM64 Vulkan driver for the Radix project by Aftty
 
 This build uses unmodified Mesa inputs and the local Radix patches
@@ -7,7 +7,7 @@ GPL version 3 only, without warranty. The original notices, licenses and
 terms of Mesa, Expat and the toolchain components remain in effect.
 
 Corresponding source
-https://github.com/Aftty/Radix/tree/v1.2.1
+https://github.com/Aftty/Radix/tree/v1.3.0
 Use the pinned Mesa and Expat inputs described in README.md and
 scripts/fetch.sh. Consult LICENSE for the GPL terms.
 
@@ -39,8 +39,19 @@ definition. The candidate native handle prefix is informed by device
 reports for other QTI devices in the Amphora Engine upstream notes.
 https://github.com/amphora-build/amphora-engine/blob/main/docs/UPSTREAM.md
 The driver does not rely on the unversioned r2 prefix. Hardware
-verification for v1.2.1 is pending. The GPU and layout changes and the compatibility
-patches were developed against the pinned Mesa tree, Android sources
+verification for v1.3.0 is pending. The GPU and layout changes and the compatibility
+patches of v1.2.1 and earlier were developed against the pinned Mesa tree, Android sources
 and Vulkan specifications. The v1.0.0 behavior was used for comparison.
+v1.3.0 adds fixes which others published. Each patch names its source.
+- Mesa (MIT), later commits of the pinned tree: the mesa-*.patch files.
+- Mesa merge request 45752 by Danylo Piliaiev (Igalia, MIT):
+  a7xx-gen1-fixes.patch.
+- Mesa merge request 47042 and issue 12957, with the description of
+  Ali Milhim: a7xx-early-preamble-constlen.patch.
+- MaxsTechReview, WinNative, for the cause behind
+  a8xx-bindless-invalidate.patch. The code was written for Radix.
+- LFRon, for the cause behind a8xx-nv12-flag-pitch.patch. The code was
+  written for Radix.
+- Evadimus, Turnip-Adreno750-8Gen3 (MIT): a7xx-mutable-integers.patch.
 No DD-Turnip patch, script or binary is a build input for this version.
 No endorsement by Mesa, Qualcomm or previous contributors is implied.

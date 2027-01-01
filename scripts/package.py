@@ -116,8 +116,8 @@ def main(work, out, dest):
     thanks = credits.decode("utf-8").partition("\n")[0].strip()
     check(thanks, "Missing credit line")
     metadata = dict(schemaVersion=1, name=name, author="Aftty", vendor="Mesa",
-                    description=f"Adreno 840 (Turnip, ARM64/KGSL). {thanks}",
-                    packageVersion="10", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
+                    description=f"Adreno 840 and other 6xx, 7xx and 8xx (Turnip, ARM64/KGSL). {thanks}",
+                    packageVersion="11", driverVersion=version, minApi=json.loads((ROOT / "upstream.json").read_text())["api"], libraryName=LIB)
     files = {
         LIB: verify(work, out / LIB),
         "meta.json": (json.dumps(metadata, indent=2) + "\n").encode(),

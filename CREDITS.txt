@@ -13,3 +13,10 @@ DD-Turnip을 만든 Droid-Deck 팀과 모든 기여자분들께 감사드립니�
 Thank you to the Mesa and Freedreno developers who build and maintain
 Turnip, the Vulkan driver at the heart of Radix.
 https://gitlab.freedesktop.org/mesa/mesa
+
+v1.3.0 also uses fixes and findings by
+- Danylo Piliaiev (Igalia), Ali Milhim and the Mesa contributors
+- MaxsTechReview and WinNative
+- LFRon
+- Evadimus, Turnip-Adreno750-8Gen3
+NOTICE lists the patch for each of them.
