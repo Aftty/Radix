@@ -17,6 +17,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import android
+
 HERE = Path(__file__).with_name('driver')
 CHIPS = {'A840': 'ffff44050A31', 'A840 2-slice': 'ffff44050A21',
          'A830': '44050001', 'A740': '43050a01', 'A630': '6030001'}
@@ -43,6 +46,12 @@ OPTIONS = {'buildtype': 'debugoptimized', 'platforms': '', 'glx': 'disabled', 'e
            'tools': 'freedreno,drm-shim', 'llvm': 'disabled', 'gbm': 'disabled', 'opengl': 'false',
            'gles1': 'disabled', 'gles2': 'disabled', 'video-codecs': '', 'wrap_mode': 'nodownload',
            'cpp_args': '''['-DRADIX_BUILD_VERSION="host-test"']'''}
+# Mesa defaults android-strict to true. It then hides every extension that the
+# CTS of the SDK version does not know. Filter the host driver the same way.
+if android.OPTIONS.get('android-strict', 'true') != 'false':
+    FILTER = f"'-DMESA_ANDROID_STRICT', '-DANDROID_API_LEVEL={android.OPTIONS['platform-sdk-version']}'"
+    OPTIONS['c_args'] = f'[{FILTER}]'
+    OPTIONS['cpp_args'] = OPTIONS['cpp_args'].replace(']', f', {FILTER}]')
 
 
 def check(ok, reason):
@@ -263,6 +272,18 @@ def lrz(run, chip):
         check(('| LRZ_WRITE' in control[0]) == (name == 'lrz'), f'{chip} {name}: LRZ write {control[0]}')
 
 
+def extensions(run, chip):
+    names = set(re.findall(r'^extension (\w+)$', run('translation-layers', chip, dump=False)[1], re.M))
+    if chip.startswith('A840'):
+        # Shader model 6.6 to 6.8 in VKD3D-Proton, and what DXVK uses if present.
+        missing = {'VK_KHR_' + n for n in (
+            'compute_shader_derivatives', 'shader_maximal_reconvergence', 'shader_quad_control',
+            'shader_float_controls2', 'dynamic_rendering_local_read', 'index_type_uint8',
+            'calibrated_timestamps', 'maintenance7', 'maintenance8', 'maintenance9',
+            'unified_image_layouts')} - names
+        check(not missing, f'{chip}: hidden {sorted(missing)}')
+
+
 def memory(run, chip):
     for option in ('false', 'true'):
         out = run('memory', chip, dump=False, tu_expose_device_local_only_memory_type=option)[1]
@@ -370,7 +391,7 @@ def bindings(run, chip):
             descriptors(cs[3], 'CS', 2816, 3072)
 
 
-CHECKS = [bindings, blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]
+CHECKS = [extensions, bindings, blend, indirect, mrt, lrz, memory, sets, pipeline, wrap, reclaim]
 
 
 def main(mesa, out):

@@ -715,6 +715,46 @@ static void library_oom(Vk &vk, bool host)
    }
 }
 
+// The extensions without which DXVK 3.2.1 (dxvk_device_info.cpp) or
+// VKD3D-Proton (vkd3d_init_device_caps) refuses the adapter. Enumeration and
+// device creation filter the list separately, so check both.
+static void translation_layers(Vk &vk)
+{
+   auto enumerate = vk.fn<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties");
+   uint32_t n = 0;
+   OK(enumerate(vk.phys, nullptr, &n, nullptr));
+   std::vector<VkExtensionProperties> extensions(n);
+   OK(enumerate(vk.phys, nullptr, &n, extensions.data()));
+   for (const auto &e : extensions)
+      printf("extension %s\n", e.extensionName);
+   fflush(stdout);
+
+   const char *required[] = {
+      "VK_KHR_load_store_op_none", "VK_KHR_maintenance5", "VK_KHR_maintenance6",
+      "VK_KHR_push_descriptor", "VK_EXT_depth_clip_enable", "VK_EXT_robustness2",
+      "VK_EXT_transform_feedback", "VK_EXT_vertex_attribute_divisor",
+   };
+   VkPhysicalDeviceMaintenance5FeaturesKHR m5 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
+   VkPhysicalDeviceMaintenance6FeaturesKHR m6 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES_KHR, &m5};
+   VkPhysicalDeviceRobustness2FeaturesEXT r2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, &m6};
+   VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &r2};
+   vk.fn<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2")(vk.phys, &f2);
+   CHECK(m5.maintenance5 && m6.maintenance6);
+   CHECK(r2.robustBufferAccess2 && r2.robustImageAccess2 && r2.nullDescriptor);
+   float prio = 1;
+   VkDeviceQueueCreateInfo q = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+   q.queueCount = 1;
+   q.pQueuePriorities = &prio;
+   VkDeviceCreateInfo ci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
+   ci.queueCreateInfoCount = 1;
+   ci.pQueueCreateInfos = &q;
+   ci.enabledExtensionCount = sizeof(required) / sizeof(*required);
+   ci.ppEnabledExtensionNames = required;
+   VkDevice dev;
+   OK(vk.fn<PFN_vkCreateDevice>("vkCreateDevice")(vk.phys, &ci, nullptr, &dev));
+   vk.fn<PFN_vkDestroyDevice>("vkDestroyDevice")(dev, nullptr);
+}
+
 int main(int argc, char **argv)
 {
    CHECK(argc == 4);
@@ -751,6 +791,8 @@ int main(int argc, char **argv)
    else if (s == "bindings" || s == "bindings-vb" || s == "bindings-ds" ||
             s == "bindings-oom-vb" || s == "bindings-oom-ds" || s == "bindings-ds-long")
       bindings(vk, s);
+   else if (s == "translation-layers")
+      translation_layers(vk);
    else if (s == "prefetch")
       prefetch(vk);
    else if (s == "sets-limit")

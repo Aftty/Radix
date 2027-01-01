@@ -203,6 +203,7 @@ static void *symbol(void *, const char *s)
    return visible ? reinterpret_cast<void *>(load) : nullptr;
 }
 
+static uint64_t ahb_usage;
 struct VkNativeBufferANDROID { const void *pNext; buffer_handle_t handle; int format, stride; };
 #define AHardwareBuffer_getNativeHandle(h) (h)
 #define AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT 0x4000
@@ -222,7 +223,7 @@ static VkResult run(int path, tu_device *device, tu_image *image, VkImageCreateI
       auto *mem = &memory;
       struct { uint32_t width, height, layers, stride; int format; uint64_t usage; }
          desc{pCreateInfo->extent.width, pCreateInfo->extent.height, pCreateInfo->arrayLayers,
-              uint32_t(anb->stride), anb->format, 0};
+              uint32_t(anb->stride), anb->format, ahb_usage};
 // DEDICATED
    }
    return result;
@@ -440,6 +441,70 @@ int main()
       planes = 1;
       ci.format = VK_FORMAT_D32_SFLOAT; expect(unknown, 2);
       ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+      /* A dedicated AHB with CPU access and no layout metadata. The sizes are
+       * from a Galaxy S26 Ultra: 64x64 RGBA8, 16384 bytes, CPU_READ_RARELY.
+       * Gralloc maps such a buffer for the CPU, so its pixels are linear. */
+      {
+         const auto extent = ci.extent;
+         ci.extent = {64, 64, 1};
+         anb.stride = 64;
+         pitch = 256;
+         default_ubwc = true;
+         auto ahb = [&](uint64_t use, VkResult status, uint64_t wanted, int mapper = 0) {
+            platform = unknown;
+            mode = mapper;
+            ahb_usage = use;
+            const auto result = run(2, &dev, &image, &ci, &anb);
+            if (result != status || (result == VK_SUCCESS && final_mod != wanted)) {
+               fprintf(stderr, "AHB usage %llx: result %d wanted %d mod %llx\n",
+                       (unsigned long long)use, result, status, (unsigned long long)final_mod);
+               abort();
+            }
+            if (result == VK_SUCCESS && wanted == linear)
+               assert(!image.layout[0].ubwc && image.layout[0].tile_mode == TILE6_LINEAR);
+            assert(releases == imports);
+            ahb_usage = 0;
+            ++checks;
+         };
+         const auto bad = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+         resize(16384);
+         for (uint64_t cpu : {0x2, 0x3, 0x20, 0x30, 0x302}) ahb(cpu, VK_SUCCESS, linear);
+         /* Without CPU access nothing tells the layouts apart. */
+         ahb(0, bad, unknown);
+         ahb(0x300, bad, unknown);
+         /* Room for UBWC does not change what the CPU has to read. */
+         resize(1 << 20);
+         ahb(0x302, VK_SUCCESS, linear);
+         ahb(0x300, VK_SUCCESS, unknown);
+         resize(16383);
+         ahb(0x302, bad, unknown);
+         /* A private handle of unknown length has no usable fields, but its
+          * UBWC flag still contradicts CPU access. */
+         resize(16384);
+         words[0] = 0x676d736d;
+         for (int n : {3, 20, 22}) {
+            handle->numInts = n;
+            words[1] = 0;
+            ahb(0x302, VK_SUCCESS, linear);
+            ahb(0x300, bad, unknown);
+            words[1] = 1 << 27;
+            ahb(0x302, bad, unknown);
+         }
+         handle->numInts = 1;
+         ahb(0x302, bad, unknown);
+         handle->numInts = 3;
+         words[0] = words[1] = 0;
+         /* Metadata comes first. */
+         ahb(0x302, bad, unknown, 2);
+         default_ubwc = false;
+         ci.extent = extent;
+         anb.stride = 1920;
+         pitch = 7680;
+         /* NONE excludes UBWC. CPU access then excludes tiling as well. */
+         resize(16 << 20);
+         ahb(0x302, VK_SUCCESS, linear, 17);
+         ahb(0x302, VK_SUCCESS, ubwc, 2);
+      }
       // Swapping R and B must not bypass the single-RGB range and header
       // checks. A known incompatible format cannot become valid via a modifier.
       anb.format = HAL_PIXEL_FORMAT_BGRA_8888;

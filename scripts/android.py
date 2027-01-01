@@ -11,6 +11,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 PIN = json.loads((ROOT / 'upstream.json').read_text())
 LIB = 'libvulkan_freedreno.so'
+OPTIONS = {'platforms': 'android', 'platform-sdk-version': '34', 'android-stub': 'true',
+           'android-libbacktrace': 'disabled', 'vulkan-drivers': 'freedreno',
+           'freedreno-kmds': 'kgsl', 'gallium-drivers': '', 'video-codecs': '',
+           'vulkan-beta': 'true', 'egl': 'disabled', 'b_ndebug': 'true'}
 
 
 def glslang_version(compiler):
@@ -52,14 +56,10 @@ def configure(work, ndk, compiler):
     # Mesa finds glslangValidator as a native tool even for cross builds.
     native = work / 'native.ini'
     native.write_text(f"[binaries]\nglslangValidator = '{compiler}'\n")
-    args = {'platforms': 'android', 'platform-sdk-version': '34', 'android-stub': 'true',
-                'android-libbacktrace': 'disabled', 'vulkan-drivers': 'freedreno',
-                'freedreno-kmds': 'kgsl', 'gallium-drivers': '', 'video-codecs': '',
-                'vulkan-beta': 'true', 'egl': 'disabled', 'b_ndebug': 'true'}
     subprocess.run(['meson', 'setup', work / 'build', work / 'mesa', '--cross-file', cross,
                     '--native-file', native,
                     '--wrap-mode=nodownload', '--buildtype=release', '--prefix=/usr/local', '--libdir=lib',
-                    *(f'-D{k}={v}' for k, v in args.items())], check=True)
+                    *(f'-D{k}={v}' for k, v in OPTIONS.items())], check=True)
 
 
 def build(work):
